@@ -4,7 +4,7 @@ Verification used the owner's USA Hot Pursuit 2 ISO. The owner has yet to acquir
 
 | Title and revision | Identification | Observed milestone |
 | --- | --- | --- |
-| Hot Pursuit 2, USA v1.00 | SLUS_203.62, CRC 1D2818AF | Cold boot, menus and Coastal Parklands Quick Race on ARM64. Textures, track geometry, car, HUD and generated stereo audio captured. The iPhone Files UI test imported the full ISO and reached the race. |
+| Hot Pursuit 2, USA v1.00 | SLUS_203.62, CRC 1D2818AF | Cold boot, menus and Coastal Parklands Quick Race on ARM64. Textures, track geometry, car, HUD and generated stereo audio captured. Fresh iPhone and iPad Files UI tests imported the full ISO and reached the race. |
 | Hot Pursuit 2, Europe v1.00 | SLES-50731 | Owner disc pending. Separate boot hash and native verification required. |
 | Hot Pursuit 2, Europe v2.00 | SLES-50731 | Owner disc pending. Shares its serial with v1.00. |
 | Underground | No owner disc | Circuit race, input and saved profile untested. |
@@ -33,7 +33,7 @@ Verification used the owner's USA Hot Pursuit 2 ISO. The owner has yet to acquir
 
 The first strict run stopped at frame 112 in MCMAN at IOP PC `0x00036A3C`, instruction `0x3C020004`. At guest frame 2,901 a subsequent run counted 74,591,815 native IOP instructions and 37,640,735 native vector calls. EE, IOP and VU dispatch misses were all zero. The comparison recorded the relocated executable sections of SIO2MAN, MTAPMAN, PADMAN, LIBSD, SDRDRV, MCMAN, MCSERV, USBD, LGDEV and STREAM from IRX253. Regenerating the static IOP translation allowed the next strict ARM64 run to reach its 3,500-frame test limit. IRX243 is also on the disc. Its files are inventoried and fingerprinted. The observed boot loaded IRX253.
 
-**Driving.** The iPhone and iPad simulators displayed the Viper GTS on Coastal Parklands with all four racers, lap count, speedometer and minimap. Repeatable controller inputs exercised acceleration, opposite steering inputs and braking. The recorded non-silent iPad mixer output covers 15.02 seconds at 48 kHz in stereo. A timed iPhone pass processed 6,000 guest vertical blanks in 475.325 elapsed seconds while other jobs were running. This is a simulator measurement.
+**Driving.** The iPhone and iPad simulators displayed the Viper GTS on Coastal Parklands with all four racers, lap count, speedometer and minimap. Repeatable controller inputs exercised acceleration, opposite steering inputs and braking. On the 11-inch M5 iPad Pro simulator a separate XCTest pressed and held the actual Gas, Left, Right and Brake controls after scripted input stopped. The recorded non-silent iPad mixer output covers 15.02 seconds at 48 kHz in stereo. A timed iPhone pass processed 6,000 guest vertical blanks in 475.325 elapsed seconds while other jobs were running. This is a simulator measurement.
 
 **Persistence.** The strict native Mac runner selected Options → Save/Load → Save, confirmed formatting on its dedicated blank memory card, and reached the game's “Game settings saved successfully!” screen. A new process reopened the resulting 8,650,752-byte card and the game displayed “Game settings loaded successfully!” The iPhone 17e simulator independently formatted its own card and showed the same success message at frame 2,160. After termination, the next app process loaded settings and showed the confirmation at frame 375. The iPhone card SHA-256 was `4727d34aeb29e729ce97e9b2258749d0259045b47d2afe94b3712ab8f707e025`. These checks cover the game settings save.
 
@@ -41,18 +41,20 @@ The first strict run stopped at frame 112 in MCMAN at IOP PC `0x00036A3C`, instr
 
 **Platform coverage.** ARM64 macOS and iOS 27.2 ARM64 simulators were exercised. The device IPA is unsigned and must be re-signed by the sideloader. Physical devices were outside the requested validation scope.
 
+The Apple GS renderer rejects pixels that fail the depth test before sampling their textures and caches mip-level setup for each primitive. A fixed Mac replay from guest frame 2,200 through 2,551 took 27.64 user CPU seconds versus 34.36 before this change. Samples at frames 2,250, 2,400 and 2,550 matched byte for byte. The runs used the same Apple M5 Pro with other local workloads.
+
 ## Package and comparison
 
 | Measured private device archive | Compressed bytes |
 | --- | ---: |
-| Shared Apple launcher and artwork | 4,251,368 |
-| Increment for the linked PS2SDK diagnostic | 24,522 |
-| Increment for USA Hot Pursuit 2 | 5,495,395 |
-| Complete unsigned IPA | 9,771,285 |
+| Shared Apple launcher and artwork | 4,251,486 |
+| Increment for the linked PS2SDK diagnostic | 24,450 |
+| Increment for USA Hot Pursuit 2 | 5,495,226 |
+| Complete unsigned IPA | 9,771,162 |
 
 The standalone diagnostic ISO is 116,736 bytes. The manifest in the private delivery lists the IPA members and their catalog fingerprints. The USA disc consumes 3,121,184,768 bytes in the imported library, plus its small receipt and separate memory card. Compressed increments for the other titles await their native modules.
 
-The matching HP2 runtime was also built as a Debian 13 x86-64 ELF. Its restored-state comparison loaded the genuine Apple race-grid state at frame 2,200 and independently rendered the starting countdown at frame 2,209. This is a state-interchange check. The cold-start Linux run is tracked separately.
+The matching HP2 runtime was also built as a Debian 13 x86-64 ELF. Its restored-state comparison loaded the genuine Apple race-grid state at frame 2,200 and independently rendered the starting countdown at frame 2,209. The two grid captures matched at 174,664 of 227,328 pixels, with RGB root-mean-square difference 3.335 on a 0–255 scale. This is a state-interchange check. The cold-start Linux run is tracked separately.
 
 ## Sources
 

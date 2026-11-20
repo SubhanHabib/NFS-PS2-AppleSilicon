@@ -28,6 +28,7 @@ final class PickerTests: XCTestCase {
         app.launchArguments += ["--picker-test","--retail-file-test"]
         app.launchEnvironment["NFS_PS2_PAD_REPLAY"]="1"
         if extended { app.launchEnvironment["NFS_PS2_LONG_DRIVE"]="1" }
+        else { app.launchEnvironment["NFS_PS2_TEST_TOUCH"]="1" }
         let reached=expectation(description:"Native guest reached race capture frame")
         let notification=(extended ? "org.nfsrecomp.ps2.test.long-drive" : "org.nfsrecomp.ps2.test.race-frame") as CFString
         let token=Unmanaged.passUnretained(reached).toOpaque()
@@ -41,6 +42,17 @@ final class PickerTests: XCTestCase {
         importViaFiles(app,name:"Owner")
         wait(for:[reached],timeout:extended ? 14400:1200)
         let shot=XCTAttachment(screenshot:XCUIScreen.main.screenshot());shot.name="Hot Pursuit 2 race via Files";shot.lifetime = .keepAlways;add(shot)
+        if !extended {
+            for label in ["Gas ×","Left","Right","Brake □"] {
+                let control=app.buttons[label]
+                XCTAssertTrue(control.exists)
+                control.press(forDuration:1.2)
+            }
+            let after=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+            after.name="After touch acceleration, steering and braking"
+            after.lifetime = .keepAlways
+            add(after)
+        }
     }
     func testImportAndReload() throws {
         let app = XCUIApplication()

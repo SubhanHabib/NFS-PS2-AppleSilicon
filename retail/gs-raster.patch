@@ -1,0 +1,84 @@
+--- a/raster.cpp
++++ b/raster.cpp
+@@ -10,7 +10,9 @@
+ 
+ namespace {
+ 
++struct MipLevels;
+ struct Setup {
++    MipLevels *levels;
+     bool iip, tme, fge, abe, fst;
+     std::uint32_t fbp, fbw, fpsm, fbmsk;
+     std::uint32_t zbp, zpsm;
+@@ -40,6 +42,11 @@
+     const std::uint32_t *clut;
+ };
+ 
++struct MipLevels {
++    Setup entries[7];
++    unsigned ready;
++};
++
+ struct Attr {
+     float r, g, b, a, s, t, q, f;
+     double z;
+@@ -139,7 +146,12 @@
+     const Pick p = pick_level(s, q);
+     const auto at = [&](int n) {
+         if (n == 0) return sample_with(s, u, v, p.linear);
+-        const Setup l = level_setup(s, n);
++        const unsigned bit = 1u << n;
++        if (!(s.levels->ready & bit)) {
++            s.levels->entries[n] = level_setup(s, n);
++            s.levels->ready |= bit;
++        }
++        const Setup &l = s.levels->entries[n];
+         if (s.fst) return sample_with(l, u / static_cast<float>(1 << n), v / static_cast<float>(1 << n), p.linear);
+         return sample_with(l, nu * static_cast<float>(1 << l.tw), nv * static_cast<float>(1 << l.th), p.linear);
+     };
+@@ -219,6 +231,14 @@
+     const std::uint32_t zmax = z_max(s.zpsm);
+     const double zf = std::clamp(at.z, 0.0, static_cast<double>(zmax));
+     const std::uint32_t z = static_cast<std::uint32_t>(zf);
++
++    // A failed depth comparison suppresses all writes for this pixel. Texture
++    // sampling reads VRAM and the palette without side effects.
++    if (s.zte && s.ztst != 1) {
++        if (s.ztst == 0) return "depth test failed";
++        const auto old = read_pixel(s.zpsm, s.zbp, s.fbw, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)) & zmax;
++        if (s.ztst == 2 ? z < old : z <= old) return "depth test failed";
++    }
+ 
+     int r = static_cast<int>(at.r), g = static_cast<int>(at.g), b = static_cast<int>(at.b), a = static_cast<int>(at.a);
+     if (s.tme) {
+@@ -299,18 +319,6 @@
+         have_dst = true;
+         const bool bit = (s.fpsm == PSMCT16 || s.fpsm == PSMCT16S) ? (dst & 0x80000000u) != 0 : (dst & 0x80000000u) != 0;
+         if (bit != s.datm) return "destination alpha test failed";
+-    }
+-
+-    if (s.zte) {
+-        const std::uint32_t old = read_pixel(s.zpsm, s.zbp, s.fbw, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)) & zmax;
+-        bool pass;
+-        switch (s.ztst) {
+-        case 0: pass = false; break;
+-        case 1: pass = true; break;
+-        case 2: pass = z >= old; break;
+-        default: pass = z > old; break;
+-        }
+-        if (!pass) return "depth test failed";
+     }
+ 
+     if (write_fb) {
+@@ -566,7 +574,10 @@
+ void reset() {}
+ 
+ void draw(const State &st, const Vertex *v, int count) {
+-    const Setup s = make_setup(st);
++    Setup s = make_setup(st);
++    MipLevels levels;
++    levels.ready = 0;
++    s.levels = &levels;
+     switch (st.prim & 7u) {
+     case 0: {
+         const Attr a = attr_of(s, v[0]);

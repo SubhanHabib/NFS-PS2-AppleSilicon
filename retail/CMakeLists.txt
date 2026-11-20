@@ -20,9 +20,16 @@ string(REPLACE "if (!g_halted) std::fprintf(stderr, \"[ee] halted:" "if (g_halte
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/cold_boot.cpp" "${system}\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/Reset.inc\"\n")
 # Put VRAM addressing and the software rasterizer in one translation unit so
 # texture samples can inline the GS pixel format and address calculations.
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gs_raster.cpp" "#include \"${rt}/src/gs/gs.cpp\"\n#include \"${rt}/src/gs/raster.cpp\"\n")
+set(raster "${rt}/src/gs/raster.cpp")
+set(raster_patch "${CMAKE_CURRENT_SOURCE_DIR}/gs-raster.patch")
+set(patched_raster "${CMAKE_CURRENT_BINARY_DIR}/raster_apple.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${raster}" "${raster_patch}")
+execute_process(COMMAND patch -s -f -o "${patched_raster}" "${raster}" -i "${raster_patch}"
+                COMMAND_ERROR_IS_FATAL ANY)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gs_raster.cpp" "#include \"${rt}/src/gs/gs.cpp\"\n#include \"${patched_raster}\"\n")
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/gs_raster.cpp" PROPERTIES COMPILE_OPTIONS -O3)
 add_library(hp2native STATIC "${CMAKE_CURRENT_BINARY_DIR}/gs_raster.cpp" "${CMAKE_CURRENT_BINARY_DIR}/cold_boot.cpp" "${CMAKE_CURRENT_BINARY_DIR}/apple_kernel.cpp" Bridge.cpp IOP.cpp Vector.cpp ${sources} ${ee} ${vu} ${iop})
+set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/gs_raster.cpp" PROPERTY INCLUDE_DIRECTORIES "${rt}/src/gs")
 target_include_directories(hp2native PRIVATE . "${rt}/include" "${rt}/src" "${PRIVATE}")
 target_compile_definitions(hp2native PRIVATE ps2=hp2_ps2 gen=hp2_gen register_generated_code=hp2_register_ee register_generated_vu=hp2_register_vu)
 target_compile_options(hp2native PRIVATE -ffp-contract=off -w)

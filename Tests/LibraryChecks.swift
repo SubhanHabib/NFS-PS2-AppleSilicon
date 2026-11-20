@@ -33,6 +33,9 @@ import Foundation
             catch { print("PASS \(label) · \(error.localizedDescription)"); return }
             throw DiscError("Unexpected acceptance of \(label)")
         }
+        let incomplete=temp.appendingPathComponent("partial.iso")
+        try bytes.prefix(2048).write(to:incomplete)
+        try await mustReject(incomplete,"incomplete volume")
         for name in ["HBRE_000.01;1","IOP.BIN;1","SOUND.BIN;1"] {
             let last=try disc.find(name).extents.last!
             var changed=bytes

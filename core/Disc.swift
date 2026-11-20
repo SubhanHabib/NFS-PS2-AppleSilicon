@@ -49,6 +49,7 @@ final class Disc {
         handle = try FileHandle(forReadingFrom: source)
         bytes = Int(try handle.seekToEnd())
         guard bytes % Self.sectorBytes == 0 else { throw DiscError("Expected a 2048-byte-sector ISO.") }
+        guard bytes / Self.sectorBytes > 16 else { throw DiscError("The disc image ends before its ISO volume descriptor.") }
         for sector in 16..<min(bytes / Self.sectorBytes, 272) {
             let d = try read(offset: sector * Self.sectorBytes, count: Self.sectorBytes)
             guard d[1..<6].elementsEqual("CD001".utf8), d[6] == 1 else { break }

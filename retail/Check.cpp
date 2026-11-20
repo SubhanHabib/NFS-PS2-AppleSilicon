@@ -10,6 +10,7 @@
 #include <vector>
 struct PadEvent { uint64_t begin,end; unsigned buttons,axis; };
 static std::vector<PadEvent> sequence;
+static uint64_t frameLimit;
 static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
     static bool restored=false,saved=false;
     if (!restored && getenv("NFS_CHECK_LOAD")) {
@@ -36,7 +37,7 @@ static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
         for(const auto &e:sequence) if(f>=e.begin && f<e.end) { mask|=e.buttons;stick=e.axis; }
     }
     hp2_input(mask,stick);
-    if ((f%(sequence.empty()?150:45))==0) {
+    if ((f%(sequence.empty()?150:45))==0 || (frameLimit && f==frameLimit-1)) {
         char name[60]; snprintf(name,sizeof(name),"strict-%05llu.ppm",(unsigned long long)f);
         if (auto fp=fopen(name,"wb")) {
             fprintf(fp,"P6\n%u %u\n255\n",w,h);
@@ -56,7 +57,8 @@ int main(int argc,char **argv) {
     std::ifstream in(argv[1],std::ios::binary);
     std::vector<uint8_t> elf{std::istreambuf_iterator<char>(in),{}};
     char reason[256]{};
-    int code=hp2_play(elf.data(),elf.size(),argv[2],argv[3],strtoull(argv[4],nullptr,10),video,nullptr,reason,sizeof reason);
+    frameLimit=strtoull(argv[4],nullptr,10);
+    int code=hp2_play(elf.data(),elf.size(),argv[2],argv[3],frameLimit,video,nullptr,reason,sizeof reason);
     fprintf(stderr,"strict HP2 result %d: %s\n",code,reason);
     return code;
 }

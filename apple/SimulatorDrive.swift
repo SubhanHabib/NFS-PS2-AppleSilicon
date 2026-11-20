@@ -15,6 +15,7 @@ final class SimulatorDrive {
     private var frame:UInt64=0
     private var driver=DriveState()
     private let extended=ProcessInfo.processInfo.environment["NFS_PS2_LONG_DRIVE"]=="1"
+    private let manualAfterStart=ProcessInfo.processInfo.environment["NFS_PS2_TEST_TOUCH"]=="1"
     private var resultSeen=false
     private func inspectResult(_ n:UInt64,_ pixels:UnsafePointer<UInt32>,_ w:UInt32,_ h:UInt32) {
         guard extended,!resultSeen,n>=6000,n%90==0 else { return }
@@ -72,7 +73,8 @@ final class SimulatorDrive {
             capture("race-\(n).ppm",pixels,w,h)
         }
         inspectResult(n,pixels,w,h)
-        hp2_input(pad,stick)
+        if !manualAfterStart || n<2901 { hp2_input(pad,stick) }
+        else if n==2901 { hp2_input(0,128) }
         if n==2000 {
             let path=documents.appendingPathComponent("race.s16le")
             FileManager.default.createFile(atPath:path.path,contents:nil)

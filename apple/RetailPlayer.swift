@@ -18,10 +18,15 @@ final class RetailOutput {
     private var latest: GuestPicture?
     private var samples=[Int16](repeating:0,count:48000*2)
     private var read=0,write=0,available=0
+    private var produced:Int64=0
+    private var primed=false,prebuffer=2400
     private var engine: AVAudioEngine?
+    private var clock:Timer?
+    private var previousPicture:UInt64=0, presentationTime:TimeInterval=0
     func reset() throws {
         videoLock.lock(); latest=nil; videoLock.unlock()
-        soundLock.lock(); read=0; write=0; available=0; soundLock.unlock()
+        previousPicture=0; presentationTime=0
+        soundLock.lock(); read=0; write=0; available=0; produced=0; primed=false; prebuffer=2400; soundLock.unlock()
         let engine=AVAudioEngine()
         let fmt=AVAudioFormat(standardFormatWithSampleRate:48000,channels:2)!
         let node=AVAudioSourceNode(format:fmt) { [weak self] _,_,frames,buffers in
@@ -29,8 +34,10 @@ final class RetailOutput {
             guard planes.count==2, let self else { return noErr }
             self.soundLock.lock()
             defer { self.soundLock.unlock() }
+            if !self.primed && self.available>=self.prebuffer*2 { self.primed=true }
             for f in 0..<Int(frames) {
-                let ready=self.available>=2
+                let ready=self.primed && self.available>=2
+                if !ready { self.primed=false }
                 for ch in 0..<2 {
                     let value = ready ? Float(self.samples[self.read])/32768 : 0
                     planes[ch].mData?.assumingMemoryBound(to:Float.self)[f]=value
@@ -39,23 +46,73 @@ final class RetailOutput {
             }
             return noErr
         }
+        let stretch=AVAudioUnitTimePitch()
         engine.attach(node)
-        engine.connect(node,to:engine.mainMixerNode,format:fmt)
+        engine.attach(stretch)
+        engine.connect(node,to:stretch,format:fmt)
+        engine.connect(stretch,to:engine.mainMixerNode,format:fmt)
         try engine.start()
         self.engine=engine
+        var previousCount:Int64=0
+        var previousTime=ProcessInfo.processInfo.systemUptime
+        var speed=1.0
+        // The source runs on guest time. Match the device's read rate to the
+        // measured production rate while keeping pitch unchanged.
+        let timer=Timer(timeInterval:0.20,repeats:true) { [weak self] _ in
+            guard let self else { return }
+            let now=ProcessInfo.processInfo.systemUptime,elapsed=now-previousTime
+            guard elapsed>0 else { return }
+            self.soundLock.lock()
+            let count=self.produced,queued=Double(self.available/2)
+            let observed=min(1.0,Double(count-previousCount)/(48000*elapsed))
+            speed += min(1,elapsed/0.6)*(observed-speed)
+            let target=max(700,48000*speed*0.13)
+            self.prebuffer=Int(target)
+            self.soundLock.unlock()
+            stretch.rate=Float(min(1.05,max(0.03125,speed+(queued-target)/24000)))
+            previousCount=count;previousTime=now
+        }
+        clock=timer
+        RunLoop.main.add(timer,forMode:.common)
     }
-    func close() { engine?.stop(); engine=nil }
+    func close() { clock?.invalidate(); clock=nil; engine?.stop(); engine=nil }
+    #if targetEnvironment(simulator)
+    // Capture the actual wall-clock playback mix during simulator validation.
+    // This includes any silence that the output node supplied on underrun.
+    func captureOutput() {
+        guard let engine,engine.isRunning else { return }
+        let mixer=engine.mainMixerNode
+        let format=mixer.outputFormat(forBus:0)
+        let destination=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+            .appendingPathComponent("race-output.caf")
+        do {
+            let file=try AVAudioFile(forWriting:destination,settings:format.settings)
+            mixer.installTap(onBus:0,bufferSize:2048,format:format) { buffer,_ in
+                try? file.write(from:buffer)
+            }
+            DispatchQueue.main.asyncAfter(deadline:.now()+8) { mixer.removeTap(onBus:0) }
+        } catch { NSLog("Simulator mixer capture failed: %@",error.localizedDescription) }
+    }
+    #endif
     func push(_ p:UnsafePointer<Int16>,_ frames:Int) {
         #if targetEnvironment(simulator)
         SimulatorDrive.shared.sound(p,frames)
         #endif
         soundLock.lock(); defer { soundLock.unlock() }
+        produced+=Int64(frames)
         for i in 0..<(frames*2) {
             if available==samples.count { read=(read+1)%samples.count; available-=1 }
             samples[write]=p[i]; write=(write+1)%samples.count; available+=1
         }
     }
     func show(_ p:UnsafePointer<UInt32>,_ w:UInt32,_ h:UInt32,_ n:UInt64) {
+        let now=ProcessInfo.processInfo.systemUptime
+        if previousPicture>0,n>previousPicture,n-previousPicture<10 {
+            let due=presentationTime+Double(n-previousPicture)/59.94
+            if due>now { Thread.sleep(forTimeInterval:due-now) }
+            presentationTime=max(due,now)
+        } else { presentationTime=now }
+        previousPicture=n
         #if targetEnvironment(simulator)
         SimulatorDrive.shared.video(n,p,w,h)
         #endif

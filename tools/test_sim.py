@@ -9,7 +9,7 @@ import time
 from prepare import external, run
 
 
-def test(work, target, iso=None, long_drive=False):
+def test(work, target, iso=None, long_drive=False, two_discs=False):
     project = work/'project'
     derived = project/'DerivedData'
     products = derived/'Build/Products'
@@ -45,7 +45,9 @@ def test(work, target, iso=None, long_drive=False):
     evidence = results/(udid+'-'+str(time.time_ns())+'.xcresult')
     configs = sorted(products.glob('Mobile_*.xctestrun'),key=lambda p:p.stat().st_mtime)
     if not configs: raise ValueError('First run test_sim.py with build')
-    method='testExtendedRetailDrive' if long_drive else 'testRetailFilesAndDrive' if iso else 'testImportAndReload'
+    if two_discs: method='testTwoDiscLibrary'
+    elif long_drive: method='testExtendedRetailDrive'
+    else: method='testRetailFilesAndDrive' if iso else 'testImportAndReload'
     run('xcodebuild','-xctestrun',configs[-1],'-destination','id='+udid,
         '-parallel-testing-enabled','NO','-resultBundlePath',evidence,
         '-only-testing:PickerTests/PickerTests/'+method,'test-without-building')
@@ -57,7 +59,9 @@ if __name__=='__main__':
     p.add_argument('work',type=external)
     p.add_argument('target',help='build or simulator UDID')
     p.add_argument('--iso',type=Path,help='Select the retail Files and driving test instead of the diagnostic')
-    p.add_argument('--long-drive',action='store_true',help='Drive until the on-screen result is recognized. Inspect the captured placing.')
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--long-drive',action='store_true',help='Drive until the on-screen result is recognized. Inspect the captured placing.')
+    mode.add_argument('--two-discs',action='store_true',help='Import the diagnostic and the retail ISO, then relaunch the saved diagnostic')
     args=p.parse_args()
-    if args.long_drive and not args.iso: p.error('--long-drive needs --iso')
-    test(args.work,args.target,args.iso,args.long_drive)
+    if (args.long_drive or args.two_discs) and not args.iso: p.error('Select a retail ISO with --iso')
+    test(args.work,args.target,args.iso,args.long_drive,args.two_discs)

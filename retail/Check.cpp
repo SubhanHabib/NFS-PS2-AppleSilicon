@@ -21,6 +21,7 @@ static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
         saved=true;ps2::request_state_operation(false,getenv("NFS_CHECK_SAVE"),nullptr);
     }
     unsigned mask = f>=300 && (f%300)<9 ? (f<309?8:0x4000):0;
+    if(getenv("NFS_CHECK_WORLD_RACING") && f>=1100 && f<1109) mask=0x40;
     uint8_t stick=128;
     if (f>=2200) mask=0x4000;
     if (f>=2450 && f<2480) stick=74;

@@ -23,10 +23,12 @@ final class PickerTests: XCTestCase {
 
     func testRetailFilesAndDrive() throws { try runRetail(extended:false) }
     func testExtendedRetailDrive() throws { try runRetail(extended:true) }
-    private func runRetail(extended:Bool) throws {
+    func testTwoDiscLibrary() throws { try runRetail(extended:false,withFixture:true) }
+    private func runRetail(extended:Bool,withFixture:Bool=false) throws {
         let app=XCUIApplication()
         app.launchArguments += ["--picker-test","--retail-file-test"]
         app.launchEnvironment["NFS_PS2_PAD_REPLAY"]="1"
+        app.launchEnvironment["NFS_PS2_CAPTURE_OUTPUT"]="1"
         if extended { app.launchEnvironment["NFS_PS2_LONG_DRIVE"]="1" }
         else { app.launchEnvironment["NFS_PS2_TEST_TOUCH"]="1" }
         let reached=expectation(description:"Native guest reached race capture frame")
@@ -39,6 +41,15 @@ final class PickerTests: XCTestCase {
         defer { CFNotificationCenterRemoveObserver(center,token,CFNotificationName(notification),nil) }
         app.launch()
         continueAfterFailure=false
+        if withFixture {
+            importViaFiles(app,name:"PS2SDK")
+            let right=app.buttons["Right"]
+            XCTAssertTrue(right.waitForExistence(timeout:20))
+            right.tap()
+            app.buttons["Save"].tap()
+            XCTAssertTrue(app.staticTexts["Diagnostic saved"].exists)
+            app.buttons["Library"].tap()
+        }
         importViaFiles(app,name:"Owner")
         wait(for:[reached],timeout:extended ? 14400:1200)
         let shot=XCTAttachment(screenshot:XCUIScreen.main.screenshot());shot.name="Hot Pursuit 2 race via Files";shot.lifetime = .keepAlways;add(shot)
@@ -52,6 +63,19 @@ final class PickerTests: XCTestCase {
             after.name="After touch acceleration, steering and braking"
             after.lifetime = .keepAlways
             add(after)
+        }
+        if withFixture {
+            app.buttons["Library"].tap()
+            app.terminate()
+            app.launch()
+            let playFixture=app.buttons.matching(NSPredicate(format:"label CONTAINS 'Play PS2SDK diagnostic'")).firstMatch
+            let playRetail=app.buttons.matching(NSPredicate(format:"label CONTAINS 'Play Hot Pursuit 2'")).firstMatch
+            XCTAssertTrue(playFixture.waitForExistence(timeout:10))
+            XCTAssertTrue(playRetail.exists)
+            playFixture.tap()
+            let state=app.staticTexts["frameState"]
+            XCTAssertTrue(state.waitForExistence(timeout:10))
+            XCTAssertTrue(state.label.contains("Steering 1"))
         }
     }
     func testImportAndReload() throws {

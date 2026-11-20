@@ -50,6 +50,7 @@ final class SimulatorDrive {
         frame=n
         var pad:UInt16=0,stick:UInt8=128
         if n>=300 && n<1970 && n%300<10 { pad=n<310 ? 8:0x4000 }
+        if extended && n>=1100 && n<1109 { pad=0x40 }
         if n>=2200 { pad=0x4000 }
         if 2450..<2480 ~= n { stick=74 }
         if 2500..<2530 ~= n { stick=185 }
@@ -73,6 +74,9 @@ final class SimulatorDrive {
             capture("race-\(n).ppm",pixels,w,h)
         }
         inspectResult(n,pixels,w,h)
+        if n==2400 && ProcessInfo.processInfo.environment["NFS_PS2_CAPTURE_OUTPUT"]=="1" {
+            DispatchQueue.main.async { RetailOutput.shared.captureOutput() }
+        }
         if !manualAfterStart || n<2901 { hp2_input(pad,stick) }
         else if n==2901 { hp2_input(0,128) }
         if n==2000 {

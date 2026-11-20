@@ -9,6 +9,7 @@ typedef struct {
     uint8_t stick;
     uint16_t buttons;
     int initialized,still,maneuver;
+    int slowFrames,rollingFrames,recoveryAttempts;
     uint32_t previous[4];
     float turn;
 } DriveState;
@@ -39,10 +40,22 @@ static inline void drive_road(DriveState *s,const uint32_t *pixels,int width,int
     }
     if(s->maneuver>0) {
         s->maneuver-=4;
-        s->buttons=s->maneuver>40?0x8000:0x4000;
-        s->stick=(uint8_t)(128+(s->maneuver>40?-1:1)*s->turn*105);
+        s->buttons=s->maneuver>60?0x8000:0x4000;
+        s->stick=(uint8_t)(128+(s->maneuver>60?-1:1)*s->turn*108);
         return;
     }
+    // The speedometer is right-aligned. A single illuminated digit means
+    // less than ten MPH, even when dust or opponents move across the map.
+    int leading=0,ones=0;
+    for(int y=393;y<=406;y+=2) for(int x=438;x<=474;x+=2) {
+        uint32_t p=pixels[(int)(y*sy)*width+(int)(x*sx)];
+        int r=p&255,g=(p>>8)&255,b=(p>>16)&255;
+        if(r>200 && g>105 && g<210 && b<120 && r>g+45 && g>b+35) {
+            if(x<=458) leading++; else ones++;
+        }
+    }
+    if (ones>2 && leading<2) { s->slowFrames+=4; s->rollingFrames=0; }
+    else { s->slowFrames=0; if((s->rollingFrames+=4)>180) s->recoveryAttempts=0; }
     // A fixed map over several samples while the throttle is held indicates
     // contact with scenery. Back away and turn toward the projected road.
     if(frame%16==0) {
@@ -59,7 +72,12 @@ static inline void drive_road(DriveState *s,const uint32_t *pixels,int width,int
         unsigned overlap=0;
         for(int j=0;j<4;j++) { overlap+=__builtin_popcount(now[j]^s->previous[j]); s->previous[j]=now[j]; }
         s->still=overlap<8?s->still+16:0;
-        if(s->still>=64) { s->still=0; s->maneuver=140; s->turn=s->stick<128?-1:1; }
+        if(s->still>=80 || s->slowFrames>=80) {
+            s->still=s->slowFrames=0;
+            s->turn=s->recoveryAttempts ? -s->turn : (s->stick<128?-1:1);
+            if(s->recoveryAttempts<4) s->recoveryAttempts++;
+            s->maneuver=180+40*s->recoveryAttempts;
+        }
     }
     if(best<3) return;
     s->heading=heading;

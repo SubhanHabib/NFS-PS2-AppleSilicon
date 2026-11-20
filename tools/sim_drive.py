@@ -3,11 +3,12 @@ from pathlib import Path
 import argparse
 import json
 import os
+import shutil
 import subprocess
 from prepare import external,run
 
 
-def launch(work,udid,disc,scenario):
+def launch(work,udid,disc,scenario,pad,captures,resume,relaunch):
     sim=['xcrun','simctl']
     devices=json.loads(subprocess.check_output(sim+['list','devices','-j']))['devices']
     device=next(d for group in devices.values() for d in group if d['udid']==udid)
@@ -16,17 +17,37 @@ def launch(work,udid,disc,scenario):
     run(*sim,'bootstatus',udid,'-b')
     app='org.nfsrecomp.ps2'
     subprocess.run(sim+['terminate',udid,app],capture_output=True)
-    run(*sim,'install',udid,work/'products/iphonesimulator/NFSPS2.app')
+    if not relaunch: run(*sim,'install',udid,work/'products/iphonesimulator/NFSPS2.app')
     data=Path(subprocess.check_output(sim+['get_app_container',udid,app,'data'],text=True).strip())
     target=data/'Documents/Owner.iso'
     if not target.exists():
         if subprocess.run(['cp','-c',disc,target],capture_output=True).returncode: run('cp',disc,target)
     print('Integration test output:',data/'Documents',flush=True)
     env=dict(os.environ,SIMCTL_CHILD_NFS_PS2_TEST_DRIVE='1',SIMCTL_CHILD_NFS_PS2_TEST_CASE=scenario)
+    if pad:
+        rows=[]
+        for line in pad.read_text().splitlines():
+            if not line.strip(): continue
+            start,count,mask,axis=(int(field,0) for field in line.split())
+            if not (0<=start<start+count<2**64 and 0<=mask<=0xffff and 0<=axis<=255):
+                raise ValueError('Pad event outside the permitted range')
+            rows.append(f'{start} {count} {mask:#x} {axis}')
+        if not rows: raise ValueError('Empty pad sequence')
+        (data/'Documents/buttons.pad').write_text('\n'.join(rows)+'\n')
+        env['SIMCTL_CHILD_NFS_PS2_PAD_SCRIPT']='1'
+    if captures:
+        env['SIMCTL_CHILD_NFS_PS2_CAPTURE_FRAMES']=','.join(str(int(frame)) for frame in captures.split(','))
+    if resume:
+        shutil.copy2(resume,data/'Documents/input.state')
+        env.update(SIMCTL_CHILD_NFS_PS2_TEST_RESUME='1',SIMCTL_CHILD_NFS_PS2_LONG_DRIVE='1')
     subprocess.run(sim+['launch',udid,app],env=env,check=True)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('work',type=external);p.add_argument('udid');p.add_argument('disc',type=Path)
     p.add_argument('--case',choices=['race','save','reload'],default='race')
-    a=p.parse_args();launch(a.work,a.udid,a.disc,a.case)
+    p.add_argument('--pad',type=Path,help='Guest-frame controller sequence from the Mac runner')
+    p.add_argument('--captures',help='Comma-separated guest frames to capture in Documents')
+    p.add_argument('--resume',type=Path,help='Resume an authentic private checkpoint for fault reproduction')
+    p.add_argument('--relaunch-installed',action='store_true',help='Terminate and relaunch the existing installation')
+    a=p.parse_args();launch(a.work,a.udid,a.disc,a.case,a.pad,a.captures,a.resume,a.relaunch_installed)

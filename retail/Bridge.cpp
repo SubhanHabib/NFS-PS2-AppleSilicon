@@ -2,6 +2,12 @@
 #include "Coverage.h"
 #include "ps2/system.hpp"
 #include "ps2/disc.hpp"
+#if TARGET_OS_SIMULATOR
+#include "ps2/state_request.hpp"
+void hp2_test_state(const char *path,int load) {
+    ps2::request_state_operation(load!=0,path,nullptr);
+}
+#endif
 namespace ps2 { void cold_start(); Coverage coverage; }
 #include <atomic>
 #include <cstdio>

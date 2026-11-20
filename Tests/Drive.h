@@ -9,7 +9,7 @@ typedef struct {
     uint8_t stick;
     uint16_t buttons;
     int initialized,still,maneuver;
-    int slowFrames,rollingFrames,recoveryAttempts;
+    int slowFrames,rollingFrames,recoveryAttempts,wrongWay,uturn;
     uint32_t previous[4];
     float turn;
 } DriveState;
@@ -35,8 +35,19 @@ static inline void drive_road(DriveState *s,const uint32_t *pixels,int width,int
             uint32_t p=pixels[(oy+(int)roundf(y*sy))*width+ox+(int)roundf(x*sx)];
             if(inside) score+=drive_orange(p)?1.0f:-0.75f;
         }
-        score+=2*cosf(angle-s->heading);
+        score+=8*cosf(angle-s->heading)+12*cosf(angle+1.5707963f);
         if(score>best) { best=score;heading=angle; }
+    }
+    int red=0;
+    for(int y=43;y<=61;y+=3) for(int x=129;x<=143;x+=3) {
+        uint32_t p=pixels[(int)(y*sy)*width+(int)(x*sx)];
+        int r=p&255,g=(p>>8)&255,b=(p>>16)&255;
+        if(r>65 && r>g*3 && r>b*3) red++;
+    }
+    s->wrongWay=red>=8?s->wrongWay+4:0;
+    if(s->wrongWay>=36 && !s->uturn) { s->uturn=96; s->wrongWay=0; }
+    if(s->uturn>0) {
+        s->uturn-=4; s->buttons=0x4000; s->stick=244; return;
     }
     if(s->maneuver>0) {
         s->maneuver-=4;
@@ -81,31 +92,41 @@ static inline void drive_road(DriveState *s,const uint32_t *pixels,int width,int
     }
     if(best<3) return;
     s->heading=heading;
-    float follow=-1e9f,tx=s->dx,ty=s->dy;
-    for(int i=0;i<64;i++) {
-        float a=i*0.09817477f,x=cosf(a),y=sinf(a);
-        float alignment=x*s->dx+y*s->dy;
-        if(alignment<0.12f) continue;
-        float score=alignment*7;
-        for(int distance=7;distance<=21;distance+=2) {
-            float fit=0;
-            for(int across=-3;across<=3;across++) {
-                int px=ox+(int)roundf((x*distance-y*across)*sx);
-                int py=oy+(int)roundf((y*distance+x*across)*sy);
-                uint32_t p=pixels[py*width+px];int r=p&255,g=(p>>8)&255,b=(p>>16)&255;
-                if(r>115 && g>115 && b>115 && abs(r-g)<24 && abs(r-b)<26) {
-                    fit=fmaxf(fit,(1-0.15f*abs(across))*(r/200.f));
-                }
+    // Trace the map's road stripe forward from the car. A nearby parallel
+    // road or a crossing is common on Coastal Parklands. Follow the closest
+    // continuous stripe across rows, including when the car is off the road.
+    float lateral=0,weighted=0,weight=0;
+    for(int distance=6;distance<=18;distance+=2) {
+        const int noRun=-44;
+        int py=oy-(int)roundf(distance*sy),begin=noRun;
+        float bestDistance=100,bestX=lateral;
+        for(int x=-43;x<=44;x++) {
+            uint32_t p=pixels[py*width+ox+(int)roundf(x*sx)];
+            int r=p&255,g=(p>>8)&255,b=(p>>16)&255;
+            int stripe=r>125 && g>125 && b>125 && abs(r-g)<22 && abs(r-b)<24;
+            int opponent=g>115 && g>r*3 && g>b*3;
+            int road=x<44 && (stripe || opponent);
+            if(road && begin==noRun) begin=x;
+            if(!road && begin!=noRun) {
+                int run=x-begin;
+                float center=(begin+x-1)*0.5f,delta=fabsf(center-lateral);
+                if(run<=12 && delta<bestDistance) { bestDistance=delta; bestX=center; }
+                begin=noRun;
             }
-            score+=fit*3;
         }
-        if(score>follow) { follow=score;tx=x;ty=y; }
+        if(bestDistance<=(weight>0?12:42)) {
+            lateral=bestX;
+            float w=1.0f/distance;
+            weighted+=w*atan2f(lateral,distance); weight+=w;
+        }
     }
-    if(follow>8) { s->dx=tx; s->dy=ty; }
+    if(weight>0) {
+        float aim=weighted/weight;
+        s->dx=sinf(aim); s->dy=-cosf(aim);
+    }
     float error=atan2f(s->dy*cosf(heading)-s->dx*sinf(heading),s->dx*cosf(heading)+s->dy*sinf(heading));
-    float steer=fmaxf(-1,fminf(1,error*1.65f));
-    s->stick=(uint8_t)roundf(128+126*steer);
-    // Pulse the throttle on tight corners. The brake and steering input
-    // sequence before this driver starts is checked separately.
-    s->buttons=(fabsf(error)>0.65f && frame%40>21)?0:0x4000;
+    float steer=fmaxf(-1,fminf(1,error*1.15f));
+    s->stick=(uint8_t)roundf(128+120*steer);
+    unsigned throttle=fabsf(error)>0.7f?14:fabsf(error)>0.28f?24:37;
+    s->buttons=frame%48<throttle?0x4000:0;
 }

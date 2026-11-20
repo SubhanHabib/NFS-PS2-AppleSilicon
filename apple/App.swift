@@ -212,7 +212,9 @@ struct LibraryView: View {
                         HStack { PadKey(label:"Left") { player.key(0x80,$0); player.analog($0 ? -1:0) }; PadKey(label:"Right") { player.key(0x20,$0); player.analog($0 ? 1:0) }
                             PadKey(label:"Brake □") { player.key(0x8000,$0) }; PadKey(label:"Gas ×") { player.key(0x4000,$0) } }
                         HStack { PadKey(label:"Up") { player.key(0x10,$0) }; PadKey(label:"Down") { player.key(0x40,$0) }
-                            PadKey(label:"Back ○") { player.key(0x2000,$0) }; PadKey(label:"Start") { player.key(8,$0) } }
+                            PadKey(label:"Back △") { player.key(0x1000,$0) } }
+                        HStack { PadKey(label:"Help ○") { player.key(0x2000,$0) }
+                            PadKey(label:"Start") { player.key(8,$0) } }
                         TimelineView(.periodic(from:.now,by:1)) { _ in
                             if let f=RetailOutput.shared.picture() {
                                 Text("Guest frame \(f.number)").font(.caption.monospacedDigit()).accessibilityIdentifier("guestFrame")

@@ -6,7 +6,7 @@ The private development player imports a personal disc through Files and launche
 
 Sideload the unsigned device IPA with a sideloader that re-signs it. Open **NFS PS2 Recomps**, tap **Choose ISO** and select the original PS2 image. Import makes a private read-only copy and can take several minutes from a cloud provider. An interrupted import can be retried. The library opens the installed copy on subsequent launches. Each revision has its own memory-card directory. The app also accepts extracted folders with the metadata described below.
 
-Hot Pursuit 2 uses the original game's menu and card-format prompts. **Start** opens the title screen, **Gas ×** confirms, and **Back ○** cancels. During a race, hold **Gas ×** to accelerate, **Brake □** to brake and **Left** or **Right** to steer. A connected extended game controller maps its left stick, D-pad, face buttons and triggers. On Mac, the onscreen controls accept mouse input. A native-only dispatch miss ends the session and displays the guest address or vector-program hash.
+Hot Pursuit 2 uses the original game's menu and card-format prompts. **Start** opens the title screen, **Gas ×** confirms, and **Back △** returns to the previous game menu. **Help ○** opens its control guide. During a race, hold **Gas ×** to accelerate, **Brake □** to brake and **Left** or **Right** to steer. A connected extended game controller maps its left stick, D-pad, face buttons and triggers. On Mac, the onscreen controls accept mouse input. A native-only dispatch miss ends the session and displays the guest address or vector-program hash.
 
 ## Maintainer build on Apple Silicon
 
@@ -86,3 +86,12 @@ docker run --rm --platform linux/amd64 -v "$PRIVATE/linux-reference:/work" -v "$
 ```
 
 On a native x86-64 Linux host, the pinned HP2 project's `scripts/build.sh "$DISC"` and `scripts/play.sh` also expose the upstream graphical comparison. For an extended fresh-install Apple run, pass `--long-drive` to the retail Files test. The simulator-only test captures periodic frames and uses on-screen text recognition to identify a candidate results screen. Inspect the placing and lap count in its captures to establish completion.
+
+The extended test writes a private checkpoint to `Documents/race.state` every 2,400 guest frames. During a supervised test, `Documents/drive-input.txt` accepts three whitespace-separated fields giving the last guest frame to hold the input, the hexadecimal button mask and the horizontal stick value (0–255, neutral 128). Bit `4000` accelerates and `8000` brakes or reverses. For a controlled replay use `sim_drive.py ... --resume /private/race.state`. To replay a saved pad sequence use `--pad /private/controls.pad --captures 2160,2205`. A pad line contains the first guest frame, hold duration, button mask such as `0x4000` and horizontal stick. The captures are written to the dedicated simulator's Documents directory.
+
+To check a changed player name on a dedicated simulator with an initially blank retail card, run the first command and wait for the game's save confirmation in `Documents/pad-3300.ppm`. The second command terminates the app and opens the same installation, loads the memory card and revisits Player Names. Inspect `Documents/pad-1680.ppm` for `aceface`.
+
+```sh
+python3 tools/sim_drive.py "$PRIVATE" "$SIMULATOR_UDID" "$DISC" --pad Tests/hp2-name-save.pad --captures 2340,3300
+python3 tools/sim_drive.py "$PRIVATE" "$SIMULATOR_UDID" "$DISC" --relaunch-installed --pad Tests/hp2-name-read.pad --captures 375,1680
+```

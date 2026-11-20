@@ -9,6 +9,20 @@ final class SimulatorDrive {
     private let active=["NFS_PS2_TEST_DRIVE","NFS_PS2_PAD_REPLAY"].contains { ProcessInfo.processInfo.environment[$0]=="1" }
     private let scenario=ProcessInfo.processInfo.environment["NFS_PS2_TEST_CASE"] ?? "race"
     private let documents=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+    // A maintainer replay uses the same frame, duration, button mask and
+    // horizontal axis columns as the Mac headless runner.
+    private lazy var sequence:[(Range<UInt64>,UInt16,UInt8)] = {
+        guard ProcessInfo.processInfo.environment["NFS_PS2_PAD_SCRIPT"]=="1",
+              let text=try? String(contentsOf:documents.appendingPathComponent("buttons.pad"),encoding:.utf8) else { return [] }
+        return text.split(whereSeparator:{$0.isNewline}).compactMap { line in
+            let fields=line.split(whereSeparator:{$0.isWhitespace})
+            guard fields.count==4,let first=UInt64(fields[0]),let count=UInt64(fields[1]),
+                  let mask=UInt16(fields[2].dropFirst(2),radix:16),let axis=UInt8(fields[3]) else { return nil }
+            return (first..<(first+count),mask,axis)
+        }
+    }()
+    private let captureFrames=Set((ProcessInfo.processInfo.environment["NFS_PS2_CAPTURE_FRAMES"] ?? "")
+        .split(separator:",").compactMap { UInt64($0) })
     private var audio:FileHandle?
     private var range:ClosedRange<UInt64> = 0...0
     private var started:TimeInterval=0
@@ -17,6 +31,8 @@ final class SimulatorDrive {
     private let extended=ProcessInfo.processInfo.environment["NFS_PS2_LONG_DRIVE"]=="1"
     private let manualAfterStart=ProcessInfo.processInfo.environment["NFS_PS2_TEST_TOUCH"]=="1"
     private var resultSeen=false
+    private var checkedResume=false
+    private var overridePad:(until:UInt64,buttons:UInt16,axis:UInt8)?
     private func inspectResult(_ n:UInt64,_ pixels:UnsafePointer<UInt32>,_ w:UInt32,_ h:UInt32) {
         guard extended,!resultSeen,n>=6000,n%90==0 else { return }
         let raw=Data(bytes:pixels,count:Int(w*h)*4)
@@ -47,6 +63,13 @@ final class SimulatorDrive {
     func video(_ n:UInt64,_ pixels:UnsafePointer<UInt32>,_ w:UInt32,_ h:UInt32) {
         guard active else { return }
         if started==0 { started=ProcessInfo.processInfo.systemUptime }
+        if !checkedResume {
+            checkedResume=true
+            if ProcessInfo.processInfo.environment["NFS_PS2_TEST_RESUME"]=="1" {
+                let file=documents.appendingPathComponent("input.state")
+                if FileManager.default.fileExists(atPath:file.path) { hp2_test_state(file.path,1);return }
+            }
+        }
         frame=n
         var pad:UInt16=0,stick:UInt8=128
         if n>=300 && n<1970 && n%300<10 { pad=n<310 ? 8:0x4000 }
@@ -73,7 +96,22 @@ final class SimulatorDrive {
         } else if n>=2200 && n%600==0 {
             capture("race-\(n).ppm",pixels,w,h)
         }
+        if !sequence.isEmpty {
+            pad=0; stick=128
+            for (window,buttons,axis) in sequence where window.contains(n) { pad |= buttons;stick=axis }
+        }
+        if captureFrames.contains(n) { capture("pad-\(n).ppm",pixels,w,h) }
         inspectResult(n,pixels,w,h)
+        if extended {
+            if n>=2200 && n%2400==0 { hp2_test_state(documents.appendingPathComponent("race.state").path,0) }
+            if n%12==0,let input=try? String(contentsOf:documents.appendingPathComponent("drive-input.txt"),encoding:.utf8) {
+                let v=input.split(whereSeparator:{$0.isWhitespace})
+                if v.count==3,let until=UInt64(v[0]),let buttons=UInt16(v[1],radix:16),let axis=UInt8(v[2]) {
+                    overridePad=(until,buttons,axis)
+                }
+            }
+            if let command=overridePad,n<=command.until { pad=command.buttons;stick=command.axis }
+        }
         if n==2400 && ProcessInfo.processInfo.environment["NFS_PS2_CAPTURE_OUTPUT"]=="1" {
             DispatchQueue.main.async { RetailOutput.shared.captureOutput() }
         }

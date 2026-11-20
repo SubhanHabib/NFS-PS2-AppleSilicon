@@ -1,4 +1,5 @@
 #include "Native.h"
+#include "Drive.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -11,6 +12,20 @@
 static uint32_t word(const uint8_t *p) { uint32_t v; memcpy(&v,p,4); return v; }
 int main(int argc,char **argv) {
     if (argc != 3) return 2;
+    for (int offset : {-8,8}) {
+        std::vector<uint32_t> map(512*444,0);
+        for (int y=210;y<=226;y++)
+            for (int x=72+offset;x<=74+offset;x++) map[y*512+x]=0x00eeeeee;
+        for (int dy=-5;dy<=3;dy++)
+            for (int dx=-3;dx<=3;dx++)
+                if (std::abs(dx)<=(dy+5)/2) map[(231+dy)*512+73+dx]=0x001280ff;
+        DriveState driver{};
+        drive_road(&driver,map.data(),512,444,3000);
+        if ((offset<0 && driver.stick>=128) || (offset>0 && driver.stick<=128)) {
+            fprintf(stderr,"Road offset %d produced steering %u\n",offset,driver.stick);
+            return 1;
+        }
+    }
     std::ifstream input(argv[1],std::ios::binary);
     std::vector<uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
     if (elf.size()<64) return 1;

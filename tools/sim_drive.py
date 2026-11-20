@@ -6,9 +6,10 @@ import os
 import shutil
 import subprocess
 from prepare import external,run
+from pal_revisions import REVISIONS
 
 
-def launch(work,udid,disc,scenario,pad,captures,resume,relaunch):
+def launch(work,udid,disc,scenario,pad,captures,resume,relaunch,revision):
     sim=['xcrun','simctl']
     devices=json.loads(subprocess.check_output(sim+['list','devices','-j']))['devices']
     device=next(d for group in devices.values() for d in group if d['udid']==udid)
@@ -19,11 +20,13 @@ def launch(work,udid,disc,scenario,pad,captures,resume,relaunch):
     subprocess.run(sim+['terminate',udid,app],capture_output=True)
     if not relaunch: run(*sim,'install',udid,work/'products/iphonesimulator/NFSPS2.app')
     data=Path(subprocess.check_output(sim+['get_app_container',udid,app,'data'],text=True).strip())
-    target=data/'Documents/Owner.iso'
-    if not target.exists():
+    name='Owner.iso' if revision=='hp2-us-v100' else revision+disc.suffix.lower()
+    target=data/'Documents'/name
+    if not relaunch and not target.exists():
         if subprocess.run(['cp','-c',disc,target],capture_output=True).returncode: run('cp',disc,target)
     print('Integration test output:',data/'Documents',flush=True)
-    env=dict(os.environ,SIMCTL_CHILD_NFS_PS2_TEST_DRIVE='1',SIMCTL_CHILD_NFS_PS2_TEST_CASE=scenario)
+    env=dict(os.environ,SIMCTL_CHILD_NFS_PS2_TEST_DRIVE='1',SIMCTL_CHILD_NFS_PS2_TEST_CASE=scenario,
+             SIMCTL_CHILD_NFS_PS2_TEST_REVISION=revision,SIMCTL_CHILD_NFS_PS2_TEST_IMAGE=name)
     if pad:
         rows=[]
         for line in pad.read_text().splitlines():
@@ -50,4 +53,5 @@ if __name__=='__main__':
     p.add_argument('--captures',help='Comma-separated guest frames to capture in Documents')
     p.add_argument('--resume',type=Path,help='Resume an authentic private checkpoint for fault reproduction')
     p.add_argument('--relaunch-installed',action='store_true',help='Terminate and relaunch the existing installation')
-    a=p.parse_args();launch(a.work,a.udid,a.disc,a.case,a.pad,a.captures,a.resume,a.relaunch_installed)
+    p.add_argument('--revision',choices=['hp2-us-v100',*(r[0] for r in REVISIONS.values())],default='hp2-us-v100')
+    a=p.parse_args();launch(a.work,a.udid,a.disc,a.case,a.pad,a.captures,a.resume,a.relaunch_installed,a.revision)

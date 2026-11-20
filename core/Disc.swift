@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import zlib
 
 struct DiscError: LocalizedError {
     let detail: String
@@ -33,9 +34,83 @@ struct Boot {
     let version: String?
 }
 
+// CISO v1 stores independently compressed raw DEFLATE blocks and a sector index.
+private final class CISO {
+    let bytes: Int
+    let block: Int
+    let index: [Int]
+    let shift: Int
+    private var cached = -1
+    private var decoded = Data()
+
+    init(handle: FileHandle, header: Data, fileBytes: Int) throws {
+        guard header.count == 24, header[20] == 1, header[21] <= 8 else { throw DiscError("Unsupported CISO header.") }
+        let length = UInt64(header.u32(8)) | (UInt64(header.u32(12)) << 32)
+        block = header.u32(16)
+        guard length > 0, length <= 16 << 30, length % 2048 == 0,
+              block >= 2048, block <= 1 << 20, block.nonzeroBitCount == 1 else { throw DiscError("Invalid CISO dimensions.") }
+        bytes = Int(length)
+        shift = Int(header[21])
+        let count = (bytes + block - 1) / block + 1
+        let start = max(24,header.u32(4))
+        guard start <= fileBytes, count*4 <= fileBytes-start else { throw DiscError("Truncated CISO index.") }
+        try handle.seek(toOffset:UInt64(start))
+        let raw = try handle.read(upToCount:count*4) ?? Data()
+        guard raw.count == count*4 else { throw DiscError("Incomplete CISO index.") }
+        index = stride(from:0,to:raw.count,by:4).map { raw.u32($0) }
+        var previous = start + count*4
+        for (i,entry) in index.enumerated() {
+            let offset = (entry & 0x7fffffff) << shift
+            guard offset <= fileBytes, i == 0 ? offset >= previous : offset > previous else { throw DiscError("Invalid CISO block offset.") }
+            previous = offset
+        }
+    }
+
+    func read(_ handle: FileHandle, offset: Int, count: Int) throws -> Data {
+        var result = Data()
+        result.reserveCapacity(count)
+        while result.count < count {
+            let pos = offset + result.count, number = pos/block
+            if cached != number {
+                let entry = index[number]
+                let start = (entry & 0x7fffffff) << shift
+                let end = (index[number+1] & 0x7fffffff) << shift
+                let length = min(block,bytes-number*block)
+                let plain = entry & 0x80000000 != 0
+                guard end-start <= block + (1 << shift), !plain || end-start >= length else { throw DiscError("Invalid CISO block length.") }
+                try handle.seek(toOffset:UInt64(start))
+                let input = try handle.read(upToCount:plain ? length : end-start) ?? Data()
+                guard input.count == (plain ? length : end-start) else { throw DiscError("Short CISO block read.") }
+                if plain { decoded = input }
+                else {
+                    var output = Data(count:length)
+                    var stream = z_stream()
+                    guard inflateInit2_(&stream,-15,ZLIB_VERSION,Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw DiscError("Could not initialize DEFLATE.") }
+                    defer { inflateEnd(&stream) }
+                    let status = input.withUnsafeBytes { src in output.withUnsafeMutableBytes { dst in
+                        stream.next_in = UnsafeMutablePointer(mutating:src.bindMemory(to:Bytef.self).baseAddress)
+                        stream.avail_in = uInt(src.count)
+                        stream.next_out = dst.bindMemory(to:Bytef.self).baseAddress
+                        stream.avail_out = uInt(dst.count)
+                        return inflate(&stream,Z_FINISH)
+                    } }
+                    guard status == Z_STREAM_END, stream.total_out == length else { throw DiscError("Damaged CISO compressed block.") }
+                    decoded = output
+                }
+                cached = number
+            }
+            let within = pos % block, take = min(count-result.count,decoded.count-within)
+            result.append(decoded[within..<within+take])
+        }
+        return result
+    }
+}
+
 final class Disc {
     static let sectorBytes = 2048
-    let handle: FileHandle
+    private let handle: FileHandle
+    private let compressed: CISO?
+    var isCompressed: Bool { compressed != nil }
     let bytes: Int
     private(set) var root: DiscEntry!
     private var directoryCache = [Int: [DiscEntry]]()
@@ -47,7 +122,11 @@ final class Disc {
         }
         guard info.isRegularFile == true else { throw DiscError("Choose a regular PS2 ISO file.") }
         handle = try FileHandle(forReadingFrom: source)
-        bytes = Int(try handle.seekToEnd())
+        let fileBytes = Int(try handle.seekToEnd())
+        try handle.seek(toOffset:0)
+        let header = try handle.read(upToCount:24) ?? Data()
+        compressed = header.prefix(4).elementsEqual("CISO".utf8) ? try CISO(handle:handle,header:header,fileBytes:fileBytes) : nil
+        bytes = compressed?.bytes ?? fileBytes
         guard bytes % Self.sectorBytes == 0 else { throw DiscError("Expected a 2048-byte-sector ISO.") }
         guard bytes / Self.sectorBytes > 16 else { throw DiscError("The disc image ends before its ISO volume descriptor.") }
         for sector in 16..<min(bytes / Self.sectorBytes, 272) {
@@ -67,8 +146,25 @@ final class Disc {
         throw DiscError("Could not find an ISO 9660 primary volume descriptor.")
     }
 
+    func imageDigest(copyTo stream: FileHandle? = nil, progress: (Int) -> Void = { _ in }) throws -> String {
+        var digest = SHA256()
+        var offset = 0
+        while offset < bytes {
+            let length = min(2 << 20,bytes-offset)
+            try autoreleasepool {
+                let block = try read(offset:offset,count:length)
+                try stream?.write(contentsOf:block)
+                digest.update(data:block)
+            }
+            offset += length
+            progress(offset)
+        }
+        return digest.finalize().map { String(format:"%02x",$0) }.joined()
+    }
+
     func read(offset: Int, count: Int) throws -> Data {
         guard offset >= 0, count >= 0, offset <= bytes, count <= bytes-offset else { throw DiscError("Read outside the disc image.") }
+        if let compressed { return try compressed.read(handle,offset:offset,count:count) }
         try handle.seek(toOffset: UInt64(offset))
         let data = try handle.read(upToCount: count) ?? Data()
         guard data.count == count else { throw DiscError("Incomplete disc read at byte \(offset).") }

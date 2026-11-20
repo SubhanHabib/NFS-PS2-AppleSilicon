@@ -10,6 +10,9 @@ import subprocess
 import tempfile
 import zipfile
 from prepare import ROOT, external, run
+from pal_revisions import catalog as pal_catalog
+
+BUILD_NUMBER = '6'
 
 
 def make_icon(path, original):
@@ -25,7 +28,22 @@ def make_icon(path, original):
         run('iconutil','-c','icns','-o',path,icons)
 
 
-def spec(work, baseline, hp2=False):
+def prepare_touch_pad(project):
+    # Use the exact private controller implementation linked by the PS3 app.
+    fork=Path(os.environ.get('INFAMOUS_FORK',ROOT.parent.parent/'inFAMOUSreborn'))
+    commit='7da6c1e3250b724b2f57b4a4ca712ee6694d5c46'
+    source=subprocess.check_output(['git','-C',fork,'show',commit+':infamous-recomp/ios/touch_pad.mm'])
+    if hashlib.sha256(source).hexdigest()!='7cdcc0cf4bb1bb78b245b29b7c326fa641f0acdfe52e844d0a62456f19a76d9a':
+        raise ValueError('Unexpected PS3 touch controller revision')
+    path=project/'controller'
+    path.mkdir(exist_ok=True)
+    header=path/'touch_pad.mm'
+    if not header.exists() or header.read_bytes()!=source:
+        header.write_bytes(source)
+    return str(path)
+
+
+def spec(work, baseline, hp2=False, sdk=None, modules=()):
     fixture = work/'fixture'
     include = work/'upstream/native/runtime/include'
     project = work/('baseline-project' if baseline else 'project')
@@ -47,6 +65,7 @@ def spec(work, baseline, hp2=False):
     else:
         catalog=project/'catalog.json'
         entries=json.loads((fixture/'catalog.json').read_text())
+        entries.extend(pal_catalog(work,modules))
         if hp2:
             inventory=json.loads((work/'retail/inventory.json').read_text())
             if inventory['bootSHA256']!='7335b8ed479481082c648958f4b5be4da65b74d042d0ab2f5237df801eafacc2':
@@ -54,7 +73,7 @@ def spec(work, baseline, hp2=False):
             entries.append(dict(id='hp2-us-v100',title='Hot Pursuit 2 (USA)',serial='SLUS_203.62',
                 bootSHA256=inventory['bootSHA256'],required={p['path']:p['sha256'] for p in inventory['discPrograms']}))
         catalog.write_text(json.dumps(entries,indent=2))
-    common = [source(ROOT/'apple',excludes=['Assets.xcassets']), source(ROOT/'core/Disc.swift'), source(ROOT/'core/Catalog.swift'),source(ROOT/'core/Folder.swift'),
+    common = [source(ROOT/'apple',excludes=['Assets.xcassets','MobilePad.mm']), source(ROOT/'core/Disc.swift'), source(ROOT/'core/Catalog.swift'),source(ROOT/'core/Folder.swift'),
               source(ROOT/'Notices'),source(catalog,buildPhase='resources')]
     if baseline:
         common += [source(project/'empty.cpp')]
@@ -66,12 +85,17 @@ def spec(work, baseline, hp2=False):
     settings = dict(PRODUCT_BUNDLE_IDENTIFIER='org.nfsrecomp.ps2', PRODUCT_NAME='NFSPS2', ARCHS='arm64',
                     SWIFT_VERSION='5.0', CLANG_CXX_LANGUAGE_STANDARD='c++20', OTHER_CPLUSPLUSFLAGS='$(inherited) -ffp-contract=off',
                     SWIFT_OBJC_BRIDGING_HEADER=str(ROOT/'core/Native.h'),HEADER_SEARCH_PATHS=[str(ROOT/'core'),str(include),str(work/'upstream/native/runtime/src')],
-                    MARKETING_VERSION='0.1',CURRENT_PROJECT_VERSION='1',ASSETCATALOG_COMPILER_APPICON_NAME='AppIcon',
+                    MARKETING_VERSION='0.1',CURRENT_PROJECT_VERSION=BUILD_NUMBER,ASSETCATALOG_COMPILER_APPICON_NAME='AppIcon',
                     ENABLE_USER_SCRIPT_SANDBOXING='YES',ENABLE_HARDENED_RUNTIME='NO',CODE_SIGN_IDENTITY='-',CODE_SIGN_STYLE='Manual',
                     ENABLE_DEBUG_DYLIB='NO',SWIFT_EMIT_LOC_STRINGS='NO')
     if hp2:
         settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS']='$(inherited) HP2_NATIVE'
-        archives=[work/'retail'/('strict-'+sdk)/'libhp2native.a' for sdk in ['macosx','iphonesimulator','iphoneos']]
+        settings['HEADER_SEARCH_PATHS'].append(str(project/'controller') if sdk=='macosx' else prepare_touch_pad(project))
+        archives=[work/'retail'/(('combined-' if modules else 'strict-')+platform)/'libhp2native.a'
+                  for platform in ['macosx','iphonesimulator','iphoneos']]
+        if modules and len(modules)<3:
+            if sdk != 'iphoneos': raise ValueError('Partial catalogs are used for device size measurements')
+            archives[-1]=work/'validation/pal-sizes'/('+'.join(modules)+'.a')
         digest=hashlib.sha256()
         for archive in archives:
             with archive.open('rb') as f:
@@ -85,9 +109,11 @@ def spec(work, baseline, hp2=False):
     targets = {}
     for name,platform in [('Mobile','iOS'),('Desktop','macOS')]:
         info = dict(CFBundleDocumentTypes=[dict(CFBundleTypeName='PS2 disc image',CFBundleTypeRole='Viewer',
-                        LSHandlerRank='Alternate',LSItemContentTypes=['public.iso-image','org.nfsrecomp.ps2.iso'])],
-                    UTImportedTypeDeclarations=[dict(UTTypeIdentifier='org.nfsrecomp.ps2.iso',UTTypeConformsTo=['public.data'],
-                        UTTypeTagSpecification={'public.filename-extension':['iso']})],CFBundleDisplayName='NFS PS2 Recomps', LSApplicationCategoryType='public.app-category.racing-games')
+                        LSHandlerRank='Alternate',LSItemContentTypes=['public.iso-image','org.nfsrecomp.ps2.iso','org.nfsrecomp.ps2.cso'])],
+                    CFBundleVersion=BUILD_NUMBER,UTImportedTypeDeclarations=[
+                        dict(UTTypeIdentifier='org.nfsrecomp.ps2.'+extension,UTTypeConformsTo=['public.data'],
+                             UTTypeTagSpecification={'public.filename-extension':[extension]}) for extension in ('iso','cso')],
+                    CFBundleDisplayName='NFS PS2 Recomps', LSApplicationCategoryType='public.app-category.racing-games')
         if platform == 'iOS':
             info.update(UILaunchScreen={},UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,
                         UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait','UIInterfaceOrientationPortraitUpsideDown','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'])
@@ -99,6 +125,7 @@ def spec(work, baseline, hp2=False):
             info['CFBundleIconFile'] = 'TwinRings'
         else:
             resources.append(source(assets))
+            if hp2: resources.append(source(ROOT/'apple/MobilePad.mm'))
         targets[name] = dict(type='application',platform=platform,sources=common+resources,
                              dependencies=[dict(framework=str(framework),embed=False)] if hp2 else [],
                              info=dict(path=f'{name}.plist',properties=info),settings=dict(base=dict(settings,
@@ -135,8 +162,8 @@ def archive(bundle, dest):
         os.replace(ipa,dest)
 
 
-def build(work, sdk, baseline, hp2=False):
-    project = spec(work, baseline, hp2)
+def build(work, sdk, baseline, hp2=False, modules=()):
+    project = spec(work, baseline, hp2, sdk, modules)
     platform = {'iphoneos':'iOS','iphonesimulator':'iOS Simulator','macosx':'macOS'}[sdk]
     scheme = 'Desktop' if sdk=='macosx' else 'Mobile'
     dd = project/'DerivedData'
@@ -165,8 +192,9 @@ if __name__=='__main__':
     p.add_argument('private_directory',type=external)
     p.add_argument('--sdk',choices=['iphoneos','iphonesimulator','macosx','all'],default='all')
     p.add_argument('--hp2',action='store_true',help='Link the private prebuilt US HP2 module')
+    p.add_argument('--pal',action='store_true',help='Link the verified PAL startup previews and USA HP2')
     p.add_argument('--baseline',action='store_true',help='Measure shared launcher with no linked guest revision')
     args=p.parse_args()
-    if args.baseline and args.hp2: p.error('--hp2 and --baseline select different packages')
+    if args.baseline and (args.hp2 or args.pal): p.error('--hp2 and --baseline select different packages')
     for sdk in (['iphoneos','iphonesimulator','macosx'] if args.sdk=='all' else [args.sdk]):
-        build(args.private_directory,sdk,args.baseline,args.hp2)
+        build(args.private_directory,sdk,args.baseline,args.hp2 or args.pal,('ug','ug2','mw') if args.pal else ())

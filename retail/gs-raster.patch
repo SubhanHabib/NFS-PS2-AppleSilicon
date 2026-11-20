@@ -70,7 +70,7 @@
      }
  
      if (write_fb) {
-@@ -566,7 +574,10 @@
+@@ -566,7 +574,13 @@
  void reset() {}
  
  void draw(const State &st, const Vertex *v, int count) {
@@ -79,6 +79,9 @@
 +    MipLevels levels;
 +    levels.ready = 0;
 +    s.levels = &levels;
++    const unsigned primitive=st.prim & 7u;
++    if (primitive>=3 && primitive<=5 && s.zte && !s.zmsk && s.fbmsk!=0xffffffffu)
++        temporal::sample(s.fbp,s.fbw,s.zbp,s.zpsm,s.ofx,s.ofy);
      switch (st.prim & 7u) {
      case 0: {
          const Attr a = attr_of(s, v[0]);

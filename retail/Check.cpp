@@ -27,7 +27,7 @@ static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
     if (f>=2450 && f<2480) stick=74;
     if (f>=2500 && f<2530) stick=185;
     if (f>=2550 && f<2585) mask=0x8000;
-    if (f>=2600) {
+    if (sequence.empty() && f>=2600) {
         static DriveState driver{};
         drive_road(&driver,p,w,h,f);
         mask=driver.buttons;stick=driver.stick;
@@ -38,7 +38,16 @@ static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
         for(const auto &e:sequence) if(f>=e.begin && f<e.end) { mask|=e.buttons;stick=e.axis; }
     }
     hp2_input(mask,stick);
-    if ((f%(sequence.empty()?150:45))==0 || (frameLimit && f==frameLimit-1)) {
+    static const uint64_t interval = getenv("NFS_CHECK_CAPTURE_EVERY") ? std::max(1,atoi(getenv("NFS_CHECK_CAPTURE_EVERY"))) : (sequence.empty()?150:45);
+    if ((f%interval)==0 || (frameLimit && f==frameLimit-1)) {
+        if (getenv("NFS_CHECK_TEMPORAL")) {
+            float x=0,y=0;
+            if (auto depth=hp2_temporal_depth(w,h,&x,&y)) {
+                char path[64]; snprintf(path,sizeof(path),"depth-%05llu.f32",(unsigned long long)f);
+                if (auto file=fopen(path,"wb")) { fwrite(depth,sizeof(float),size_t(w)*h,file);fclose(file); }
+                fprintf(stderr,"[temporal] %llu %u %u %.5f %.5f\n",(unsigned long long)f,w,h,x,y);
+            }
+        }
         char name[60]; snprintf(name,sizeof(name),"strict-%05llu.ppm",(unsigned long long)f);
         if (auto fp=fopen(name,"wb")) {
             fprintf(fp,"P6\n%u %u\n255\n",w,h);
@@ -59,7 +68,10 @@ int main(int argc,char **argv) {
     std::vector<uint8_t> elf{std::istreambuf_iterator<char>(in),{}};
     char reason[256]{};
     frameLimit=strtoull(argv[4],nullptr,10);
-    int code=hp2_play(elf.data(),elf.size(),argv[2],argv[3],frameLimit,video,nullptr,reason,sizeof reason);
-    fprintf(stderr,"strict HP2 result %d: %s\n",code,reason);
+    hp2_temporal_enable(getenv("NFS_CHECK_TEMPORAL")!=nullptr);
+    const char *serial=getenv("NFS_CHECK_SERIAL");
+    int code=serial ? hp2_play_reader(elf.data(),elf.size(),argv[2],argv[3],frameLimit,video,nullptr,reason,sizeof reason,0,nullptr,nullptr,serial)
+                    : hp2_play(elf.data(),elf.size(),argv[2],argv[3],frameLimit,video,nullptr,reason,sizeof reason);
+    fprintf(stderr,"strict PS2 result %d: %s\n",code,reason);
     return code;
 }

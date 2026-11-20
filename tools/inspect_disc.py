@@ -23,8 +23,15 @@ def inspect(work, iso):
         dest = discs/record['imageSHA256']
         (stage/'inventory.json').write_text(json.dumps(record,indent=2)+'\n')
         if dest.exists():
-            if json.loads((dest/'inventory.json').read_text()) != record:
+            original = json.loads((dest/'inventory.json').read_text())
+            old = {p['path']:p for p in original['discPrograms']}
+            new = {p['path']:p for p in record['discPrograms']}
+            if (any(record.get(k) != value for k,value in original.items() if k != 'discPrograms')
+                    or any(new.get(path) != value for path,value in old.items())
+                    or (dest/'boot.elf').read_bytes() != boot.read_bytes()):
                 raise ValueError('Existing private inventory differs')
+            if original != record:
+                (stage/'inventory.json').replace(dest/'inventory.json')
         else:
             stage.rename(dest)
     run(tools/'eerecomp',dest/'boot.elf','--out',dest/'ee','--stats')

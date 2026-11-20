@@ -27,6 +27,16 @@ import Foundation
         try check(try await lib.installed().count==1,"duplicate import coalesces")
         let (elf,card)=try await lib.start(r)
         try check(elf.sha256==r.bootSHA256 && card.path.contains("/MemoryCards/"),"persistent boot and private card")
+        let packed = out.appendingPathComponent("fixture.cso")
+        let qr = try await lib.importDisc(packed) { _ in }
+        try check(qr.compressed == true && qr.imageSHA256 == original,"CISO preserves the original fingerprint")
+        try await lib.verifyInstalledImages()
+        let cached = await lib.imageURL(qr)
+        try check(try Data(contentsOf:cached) == Data(contentsOf:packed),"CISO retained without expansion")
+        let compressed = try Disc(cached)
+        try check(try compressed.read(offset:65531,count:28) == Data(bytes[65531..<65559]),"unaligned cross-block CISO read")
+        let (compressedBoot,_) = try await lib.start(qr)
+        try check(compressedBoot == elf,"compressed boot ELF")
         let disc=try Disc(iso)
         func mustReject(_ url:URL,_ label:String) async throws {
             do { _ = try await lib.importDisc(url) { _ in } }

@@ -4,6 +4,14 @@ import GameController
 import SwiftUI
 import UniformTypeIdentifiers
 
+private func readDiscSectors(_ context:UnsafeMutableRawPointer?,_ offset:UInt64,_ out:UnsafeMutableRawPointer?,_ length:Int) -> Int {
+    guard let context,let out,offset <= Int.max else { return 0 }
+    let disc = Unmanaged<Disc>.fromOpaque(context).takeUnretainedValue()
+    guard let bytes = try? disc.read(offset:Int(offset),count:length) else { return 0 }
+    bytes.copyBytes(to:out.assumingMemoryBound(to:UInt8.self),count:bytes.count)
+    return bytes.count
+}
+
 struct DiagnosticSave: Codable {
     let steering: Int
 }
@@ -11,6 +19,9 @@ struct DiagnosticSave: Codable {
 @MainActor
 final class Player: ObservableObject {
     let library = Library()
+    #if HP2_NATIVE
+    func disableTemporal() { hp2_temporal_enable(0) }
+    #endif
     @Published var installed: [Install] = []
     @Published var message = "Choose a personal PS2 disc image to import it."
     @Published var busy = false
@@ -55,7 +66,8 @@ final class Player: ObservableObject {
                     Task { @MainActor in self.fraction = fraction }
                 }
                 await refresh()
-                try await launch(receipt)
+                if receipt.importOnly == true { message = "Imported "+receipt.title+"." }
+                else { try await launch(receipt) }
             } catch { message = error.localizedDescription }
             busy = false
         }
@@ -71,20 +83,24 @@ final class Player: ObservableObject {
     private func launch(_ disc: Install) async throws {
         let data = try await library.start(disc)
         #if HP2_NATIVE
-        if disc.id=="hp2-us-v100" {
+        if disc.id != "sdk-fixture" && disc.importOnly != true {
             guard !retailRunning else { throw DiscError("The previous session is closing.") }
             let iso=await library.imageURL(disc),card=data.1.appendingPathComponent("card.ps2")
+            let compact = disc.compressed == true ? try Disc(iso) : nil
             buttons=0; axis=128; retailRunning=true; current=disc; message=""; stats="Booting from disc…"
-            do { try RetailOutput.shared.reset() } catch { message="Audio output: "+error.localizedDescription }
+            do { try RetailOutput.shared.reset(pal:disc.serial.hasPrefix("SLES")) } catch { message="Audio output: "+error.localizedDescription }
             connect()
+            disableTemporal()
             let worker=Task.detached(priority:.userInitiated) { () -> String in
+                let readSectors: HP2Read = readDiscSectors
                 var detail=[CChar](repeating:0,count:320)
                 data.0.withUnsafeBytes { bytes in
-                    _=hp2_play(bytes.bindMemory(to:UInt8.self).baseAddress,bytes.count,iso.path,card.path,0,
+                    _=hp2_play_reader(bytes.bindMemory(to:UInt8.self).baseAddress,bytes.count,iso.path,card.path,0,
                         { p,w,h,n in if let p { RetailOutput.shared.show(p,w,h,n) } },
-                        { p,frames in if let p { RetailOutput.shared.push(p,frames) } },&detail,detail.count)
+                        { p,frames in if let p { RetailOutput.shared.push(p,frames) } },&detail,detail.count,UInt64(disc.bytes),
+                        compact.map { Unmanaged.passUnretained($0).toOpaque() },compact == nil ? nil : readSectors,disc.serial)
                 }
-                return String(cString:detail)
+                return withExtendedLifetime(compact) { String(cString:detail) }
             }
             Task {
                 let reason=await worker.value
@@ -120,7 +136,10 @@ final class Player: ObservableObject {
     private func attachController() {
         for controller in GCController.controllers() {
             #if HP2_NATIVE
-            if current?.id=="hp2-us-v100",let pad=controller.extendedGamepad {
+            #if os(iOS)
+            if current != nil && current?.id != "sdk-fixture" { continue }
+            #else
+            if current != nil && current?.id != "sdk-fixture",let pad=controller.extendedGamepad {
                 let mapping:[(GCControllerButtonInput,UInt16)]=[(pad.buttonA,0x4000),(pad.buttonB,0x2000),(pad.buttonX,0x8000),(pad.buttonY,0x1000),(pad.buttonMenu,8),(pad.dpad.up,0x10),(pad.dpad.right,0x20),(pad.dpad.down,0x40),(pad.dpad.left,0x80),(pad.rightTrigger,0x4000),(pad.leftTrigger,0x8000)]
                 for (button,mask) in mapping {
                     button.pressedChangedHandler={ [weak self] _,_,held in Task { @MainActor in self?.key(mask,held) } }
@@ -129,9 +148,10 @@ final class Player: ObservableObject {
                 continue
             }
             #endif
+            #endif
             controller.extendedGamepad?.leftThumbstick.valueChangedHandler = { [weak self] _,x,_ in
                 Task { @MainActor in
-                    guard self?.current != nil else { return }
+                    guard self?.current?.id == "sdk-fixture" else { return }
                     self?.move(x < -0.3 ? -1 : (x > 0.3 ? 1 : 0))
                 }
             }
@@ -171,7 +191,7 @@ final class Player: ObservableObject {
     }
     func back() {
         #if HP2_NATIVE
-        if current?.id=="hp2-us-v100" { hp2_stop() }
+        if current != nil && current?.id != "sdk-fixture" { hp2_stop() }
         #endif
         current = nil
         elf.removeAll()
@@ -181,9 +201,44 @@ final class Player: ObservableObject {
 
 struct LibraryView: View {
     @StateObject private var player = Player()
+    @AppStorage("temporalUpscaling") private var temporal = false
     @State private var picking = false
     @State private var pickingFolder = false
     var body: some View {
+        Group {
+            #if os(iOS) && HP2_NATIVE
+            if player.current != nil && player.current?.id != "sdk-fixture" { MobileGame(player:player) }
+            else { libraryContent }
+            #else
+            libraryContent
+            #endif
+        }
+        .task {
+            await player.refresh()
+            if ProcessInfo.processInfo.arguments.contains("--verify-library") {
+                do { try await player.library.verifyInstalledImages() }
+                catch { player.message = error.localizedDescription }
+            }
+            #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["NFS_PS2_TEST_DRIVE"]=="1",player.current==nil,!player.busy {
+                let selected=ProcessInfo.processInfo.environment["NFS_PS2_TEST_REVISION"] ?? "hp2-us-v100"
+                if let disc=player.installed.first(where:{$0.id==selected}) { player.play(disc) }
+                else {
+                    let name=ProcessInfo.processInfo.environment["NFS_PS2_TEST_IMAGE"] ?? "Owner.iso"
+                    let url=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent(name)
+                    if FileManager.default.fileExists(atPath:url.path) { player.pick(.success(url)) }
+                }
+            }
+            #endif
+        }
+        .onOpenURL { url in if url.isFileURL { player.pick(.success(url)) } }
+        #if os(iOS)
+        .background(DiscPicker(showing:$picking,folder:pickingFolder,result:player.pick).frame(width:0,height:0))
+        #else
+        .fileImporter(isPresented:$picking,allowedContentTypes:pickingFolder ? [.folder] : [.data],onCompletion:player.pick)
+        #endif
+    }
+    private var libraryContent: some View {
         ScrollView {
             VStack(alignment: .leading,spacing:16) {
                 if let current = player.current {
@@ -206,8 +261,8 @@ struct LibraryView: View {
                         Button("Save") { player.store() }.buttonStyle(.borderedProminent)
                     }.buttonStyle(.bordered)
                     }
-                    #if HP2_NATIVE
-                    if current.id=="hp2-us-v100" {
+                    #if os(macOS) && HP2_NATIVE
+                    if current.id != "sdk-fixture" {
                         DiscScreen { player.message=$0 }.aspectRatio(4/3,contentMode:.fit)
                         HStack { PadKey(label:"Left") { player.key(0x80,$0); player.analog($0 ? -1:0) }; PadKey(label:"Right") { player.key(0x20,$0); player.analog($0 ? 1:0) }
                             PadKey(label:"Brake □") { player.key(0x8000,$0) }; PadKey(label:"Gas ×") { player.key(0x4000,$0) } }
@@ -226,45 +281,43 @@ struct LibraryView: View {
                     Text("NFS PS2 Recomps").font(.largeTitle.bold())
                     if !player.installed.isEmpty {
                         ForEach(player.installed,id:\.imageSHA256) { disc in
+                            if disc.importOnly == true {
+                                VStack(alignment:.leading,spacing:3) {
+                                    Text(disc.title).font(.headline)
+                                    Text("Disc imported · Native gameplay in development").font(.caption).foregroundStyle(.secondary)
+                                }.accessibilityElement(children:.combine)
+                            } else {
                             Button { player.play(disc) } label: {
                                 VStack(alignment:.leading) {
                                     Text("Play \(disc.title)").font(.headline)
-                                    Text(disc.serial).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                    Text(disc.preview == true ? disc.serial+" · Startup preview" : disc.serial).font(.caption.monospaced()).foregroundStyle(.secondary)
                                 }
                             }.buttonStyle(.bordered).disabled(player.busy)
+                            }
                         }
                     }
-                    Button("Choose ISO") { pickingFolder = false; picking = true }
+                    Button("Choose disc image") { pickingFolder = false; picking = true }
                         .buttonStyle(.borderedProminent).disabled(player.busy)
                     Button("Choose extracted folder") { pickingFolder = true; picking = true }.disabled(player.busy)
+                    #if HP2_NATIVE
+                    if DiscTemporalScaler.supported {
+                        Toggle("MetalFX Temporal upscaling",isOn:$temporal).toggleStyle(.switch)
+
+                    }
+                    #endif
                     if player.busy { ProgressView(value:player.fraction) }
                 }
                 if !player.message.isEmpty { Text(player.message).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
             }.frame(maxWidth:560,alignment:.leading).padding(24).frame(maxWidth:.infinity)
         }
-        .task {
-            await player.refresh()
-            #if targetEnvironment(simulator)
-            if ProcessInfo.processInfo.environment["NFS_PS2_TEST_DRIVE"]=="1",player.current==nil,!player.busy {
-                if let disc=player.installed.first(where:{$0.id=="hp2-us-v100"}) { player.play(disc) }
-                else {
-                    let url=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("Owner.iso")
-                    if FileManager.default.fileExists(atPath:url.path) { player.pick(.success(url)) }
-                }
-            }
-            #endif
-        }
-        .onOpenURL { url in if url.isFileURL { player.pick(.success(url)) } }
-        #if os(iOS)
-        .background(DiscPicker(showing:$picking,folder:pickingFolder,result:player.pick).frame(width:0,height:0))
-        #else
-        .fileImporter(isPresented:$picking,allowedContentTypes:pickingFolder ? [.folder] : [.data],onCompletion:player.pick)
-        #endif
     }
 }
 
 @main
 struct NFSApp: App {
+    #if os(iOS) && HP2_NATIVE
+    @UIApplicationDelegateAdaptor(GameOrientation.self) var orientation
+    #endif
     var body: some Scene {
         WindowGroup {
             LibraryView()

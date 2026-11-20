@@ -2,7 +2,7 @@ import XCTest
 
 final class PickerTests: XCTestCase {
     private func importViaFiles(_ app:XCUIApplication,name:String) {
-        app.buttons["Choose ISO"].tap()
+        app.buttons["Choose disc image"].tap()
         continueAfterFailure = false
         let file = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH[c] %@",name)).firstMatch
         if !file.waitForExistence(timeout:5) {
@@ -28,6 +28,7 @@ final class PickerTests: XCTestCase {
         let app=XCUIApplication()
         app.launchArguments += ["--picker-test","--retail-file-test"]
         app.launchEnvironment["NFS_PS2_PAD_REPLAY"]="1"
+        app.launchEnvironment["TOUCH_PAD"]="1"
         app.launchEnvironment["NFS_PS2_CAPTURE_OUTPUT"]="1"
         if extended { app.launchEnvironment["NFS_PS2_LONG_DRIVE"]="1" }
         else { app.launchEnvironment["NFS_PS2_TEST_TOUCH"]="1" }
@@ -51,21 +52,53 @@ final class PickerTests: XCTestCase {
             app.buttons["Library"].tap()
         }
         importViaFiles(app,name:"Owner")
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeRight
+        }
         wait(for:[reached],timeout:extended ? 14400:1200)
         let shot=XCTAttachment(screenshot:XCUIScreen.main.screenshot());shot.name="Hot Pursuit 2 race via Files";shot.lifetime = .keepAlways;add(shot)
         if !extended {
+            let controls=XCTestExpectation(description:"Guest received gas, brake, left, right and both sticks")
+            let observer=Unmanaged.passUnretained(controls).toOpaque()
+            let controlsEvent="org.nfsrecomp.ps2.test.touch-controls" as CFString
+            CFNotificationCenterAddObserver(center,observer,{ _,pointer,_,_,_ in
+                if let pointer { Unmanaged<XCTestExpectation>.fromOpaque(pointer).takeUnretainedValue().fulfill() }
+            },controlsEvent,nil,.deliverImmediately)
+            defer { CFNotificationCenterRemoveObserver(center,observer,CFNotificationName(controlsEvent),nil) }
+            XCTAssertGreaterThan(app.frame.width,app.frame.height)
+            for label in ["L1","L2","R1","R2","Up","Down","Select","Start","L3","R3","Back △","Help ○","Menu"] {
+                XCTAssertTrue(app.buttons[label].exists,label)
+            }
+            XCTAssertLessThan(app.buttons["Left"].frame.midX,app.frame.midX)
+            XCTAssertGreaterThan(app.buttons["Gas ×"].frame.midX,app.frame.midX)
+            XCTAssertLessThan(app.buttons["Start"].frame.midY,app.buttons["Menu"].frame.midY)
             for label in ["Gas ×","Left","Right","Brake □"] {
                 let control=app.buttons[label]
                 XCTAssertTrue(control.exists)
                 control.press(forDuration:1.2)
             }
+            for x in [0.22,0.58] {
+                let start=app.coordinate(withNormalizedOffset:CGVector(dx:x,dy:0.73))
+                let end=app.coordinate(withNormalizedOffset:CGVector(dx:x+0.12,dy:0.59))
+                start.press(forDuration:0.2,thenDragTo:end)
+            }
+            wait(for:[controls],timeout:10)
             let after=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
             after.name="After touch acceleration, steering and braking"
             after.lifetime = .keepAlways
             add(after)
+            app.buttons["Start"].press(forDuration:0.25)
+            let pause=XCTAttachment(screenshot:app.screenshot())
+            pause.name="Start on the PS3 layout"
+            pause.lifetime = .keepAlways
+            add(pause)
+            app.buttons["Menu"].tap()
+            XCTAssertTrue(app.alerts.buttons["Return to game"].waitForExistence(timeout:5))
+            app.alerts.buttons["Return to game"].tap()
         }
         if withFixture {
-            app.buttons["Library"].tap()
+            app.buttons["Menu"].tap()
+            app.alerts.buttons["Library"].tap()
             app.terminate()
             app.launch()
             let playFixture=app.buttons.matching(NSPredicate(format:"label CONTAINS 'Play PS2SDK diagnostic'")).firstMatch
@@ -76,6 +109,51 @@ final class PickerTests: XCTestCase {
             let state=app.staticTexts["frameState"]
             XCTAssertTrue(state.waitForExistence(timeout:10))
             XCTAssertTrue(state.label.contains("Steering 1"))
+        }
+    }
+    func testPALDiscPreviews() throws {
+        try verifyRetailLibrary(includeHotPursuit:false)
+    }
+    func testFourRetailDiscs() throws {
+        try verifyRetailLibrary(includeHotPursuit:true)
+    }
+    func testFourInstalledRetailDiscs() throws {
+        try verifyRetailLibrary(includeHotPursuit:true,alreadyInstalled:true)
+    }
+    private func verifyRetailLibrary(includeHotPursuit:Bool,alreadyInstalled:Bool=false) throws {
+        let app=XCUIApplication()
+        app.launchArguments += ["--picker-test"]
+        app.launchEnvironment["TOUCH_PAD"]="1"
+        app.launchEnvironment["NFS_PS2_PAL_PREVIEW"]="1"
+        app.launch()
+        var titles=[("PAL1","Underground (Europe, Australia)"),("PAL2","Underground 2 (Europe, Australia)"),("PAL3","Most Wanted (Europe)")]
+        if includeHotPursuit { titles.insert(("Owner","Hot Pursuit 2 (USA)"),at:0) }
+        for (file,title) in titles {
+            let reached=XCTestExpectation(description:"Rendered "+title)
+            let observer=Unmanaged.passUnretained(reached).toOpaque()
+            let center=CFNotificationCenterGetDarwinNotifyCenter(), event="org.nfsrecomp.ps2.test.pal-preview" as CFString
+            CFNotificationCenterAddObserver(center,observer,{ _,ptr,_,_,_ in
+                if let ptr { Unmanaged<XCTestExpectation>.fromOpaque(ptr).takeUnretainedValue().fulfill() }
+            },event,nil,.deliverImmediately)
+            defer { CFNotificationCenterRemoveObserver(center,observer,CFNotificationName(event),nil) }
+            if alreadyInstalled {
+                let play=app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Play "+title)).firstMatch
+                XCTAssertTrue(play.waitForExistence(timeout:10))
+                play.tap()
+            } else {
+                importViaFiles(app,name:file)
+            }
+            XCUIDevice.shared.orientation = .landscapeRight
+            wait(for:[reached],timeout:300)
+            let screenshot=XCTAttachment(screenshot:XCUIScreen.main.screenshot());screenshot.name=title;screenshot.lifetime = .keepAlways;add(screenshot)
+            app.buttons["Menu"].tap()
+            XCTAssertTrue(app.alerts[title].exists)
+            app.alerts.buttons["Library"].tap()
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Play "+title)).firstMatch.waitForExistence(timeout:10))
+        }
+        app.terminate();app.launch()
+        for (_,title) in titles {
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Play "+title)).firstMatch.waitForExistence(timeout:10))
         }
     }
     func testImportAndReload() throws {

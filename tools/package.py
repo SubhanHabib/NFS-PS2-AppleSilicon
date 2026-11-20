@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import zipfile
 from prepare import external
+from pal_revisions import REVISIONS, TAGS, catalog as pal_catalog
 
 def digest(p):
     sha=hashlib.sha256()
@@ -25,12 +26,17 @@ def package(work,out):
         prefix='Payload/NFSPS2.app/'
         names=z.namelist()
         if any(not s.startswith(prefix) or '_CodeSignature' in s for s in names): raise ValueError('Unexpected payload')
-        if any(Path(n).suffix.lower() in ['.iso','.img','.bin','.elf','.irx','.bios','.cpp','.ps2','.pcm','.wav'] for n in names):
+        if any(Path(n).suffix.lower() in ['.iso','.cso','.chd','.img','.bin','.elf','.irx','.bios','.cpp','.ps2','.pcm','.wav'] for n in names):
             raise ValueError('Private build input found in IPA')
         plist=plistlib.loads(z.read(prefix+'Info.plist'))
         if plist['UIDeviceFamily']!=[1,2] or plist['CFBundleIdentifier']!='org.nfsrecomp.ps2': raise ValueError('Unexpected device target')
         catalog=json.loads(z.read(prefix+'catalog.json'))
-        if {r['id'] for r in catalog}!={'hp2-us-v100','sdk-fixture'}: raise ValueError('Unexpected catalog')
+        linked = {r['id'] for r in catalog if not r.get('importOnly')}
+        mods = tuple(TAGS[h] for h,revis in REVISIONS.items() if revis[0] in linked)
+        if linked != {'hp2-us-v100','sdk-fixture',*(REVISIONS[h][0] for h in REVISIONS if TAGS[h] in mods)}:
+            raise ValueError('Unexpected linked modules')
+        if [r for r in catalog if r['id'] not in ('sdk-fixture','hp2-us-v100')] != pal_catalog(work,mods):
+            raise ValueError('Unexpected PAL revisions')
         exe=Path(z.extract(prefix+'NFSPS2',temp))
         magic=subprocess.check_output(['file',exe],text=True)
         if 'arm64' not in magic or subprocess.run(['codesign','-d',exe],capture_output=True).returncode==0:
@@ -55,10 +61,18 @@ def package(work,out):
         stage.rename(dest)
     shutil.copy2(work/'fixture/PS2SDK.iso',out/'PS2SDK.iso')
     record=json.loads((work/'retail/inventory.json').read_text())
-    info={'ipa':target.name,'sha256':digest(target),'compressedBytes':sizes[-1],'sharedLauncherBytes':sizes[0],
+    info={'ipa':target.name,'build':plist['CFBundleVersion'],'sha256':digest(target),'compressedBytes':sizes[-1],'sharedLauncherBytes':sizes[0],
           'diagnosticIncrementBytes':sizes[1]-sizes[0],'hp2IncrementBytes':sizes[2]-sizes[1],
           'hp2ImportedImageBytes':record['bytes'],'fixtureImportedImageBytes':(out/'PS2SDK.iso').stat().st_size,
           'filesInIPA':included,'catalog':catalog,'macExecutableSHA256':digest(dest/'Contents/MacOS/NFSPS2')}
+    if mods:
+        measurements=work/'validation/pal-sizes'
+        cumulative = [sizes[1],(measurements/'hp2.ipa').stat().st_size,
+                      *((measurements/('+'.join(mods[:i])+'.ipa')).stat().st_size for i in range(1,len(mods))),sizes[-1]]
+        info['hp2IncrementBytes']=cumulative[1]-cumulative[0]
+        info['palIncrementBytes']={tag:cumulative[i+2]-cumulative[i+1] for i,tag in enumerate(mods)}
+        info['palDiscBytes']={REVISIONS[h][0]:json.loads((work/'revisions'/h/'inventory.json').read_text())['bytes']
+                              for h in REVISIONS if TAGS[h] in mods}
     (out/'Build manifest.json').write_text(json.dumps(info,indent=2)+'\n')
     print(json.dumps({k:v for k,v in info.items() if not isinstance(v,list)},indent=2))
 

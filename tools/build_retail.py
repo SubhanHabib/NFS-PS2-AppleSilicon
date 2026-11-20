@@ -20,13 +20,14 @@ def prepare(work):
     (p/'intro.inc').write_text('\n'.join(values)+'\n')
 
 
-def build(work,sdk,jobs):
+def build(work,sdk,jobs,modules=None):
     p=work/'retail'
     reference=work/'upstream/hp2/.local/ps2-native-recomp'
-    path=p/('strict-'+sdk)
+    path=p/(('combined-' if modules else 'strict-')+sdk)
     args=['cmake','-S',ROOT/'retail','-B',path,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
           '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG','-DCMAKE_OSX_ARCHITECTURES=arm64',
           '-DREFERENCE='+str(reference),'-DPRIVATE='+str(p)]
+    if modules: args.append('-DNFS_PAL_MODULES='+';'.join(modules))
     if sdk!='macosx':
         sysroot=subprocess.check_output(['xcrun','--sdk',sdk,'--show-sdk-path'],text=True).strip()
         args+=['-DCMAKE_SYSTEM_NAME=iOS','-DCMAKE_OSX_SYSROOT='+sysroot,'-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0']
@@ -40,6 +41,7 @@ if __name__=='__main__':
     parser.add_argument('work',type=external)
     parser.add_argument('sdk',choices=['prepare','macosx','iphoneos','iphonesimulator'])
     parser.add_argument('-j',type=int,default=4)
+    parser.add_argument('--pal',action='store_true',help='Link all three prepared PAL modules with the HP2 runtime')
     args=parser.parse_args()
     if args.sdk=='prepare': prepare(args.work)
-    else: build(args.work,args.sdk,args.j)
+    else: build(args.work,args.sdk,args.j,['ug','ug2','mw'] if args.pal else None)

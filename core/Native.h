@@ -5,6 +5,16 @@
 #include "../retail/Bridge.h"
 #ifdef __APPLE__
 #include <TargetConditionals.h>
+#if TARGET_OS_IOS && defined(__OBJC__)
+#import <UIKit/UIKit.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+UIView * _Nonnull nfs_make_touch_pad(void (^ _Nonnull menu)(void));
+#ifdef __cplusplus
+}
+#endif
+#endif
 #if TARGET_OS_SIMULATOR
 #include "../Tests/Drive.h"
 #endif

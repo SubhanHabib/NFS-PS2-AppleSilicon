@@ -3,6 +3,7 @@ import argparse
 import hashlib
 from pathlib import Path
 from prepare import ROOT,external,run
+from compress_disc import compress
 
 
 def check(work):
@@ -13,6 +14,8 @@ def check(work):
     extracted=evidence/'extracted-fixture'
     run('python3',native/'scripts/extract_disc.py','extract',fix/'PS2SDK.iso',extracted)
     (extracted/'original-image.sha256').write_text(hashlib.sha256((fix/'PS2SDK.iso').read_bytes()).hexdigest()+'\n')
+    iso=fix/'PS2SDK.iso'
+    compress(iso,{'bytes':iso.stat().st_size,'imageSHA256':hashlib.sha256(iso.read_bytes()).hexdigest()},evidence/'fixture.cso')
     t=work/'tools'
     run('xcrun','swiftc','-O',ROOT/'core/Disc.swift',ROOT/'core/Catalog.swift',ROOT/'core/Folder.swift',
         ROOT/'Tests/LibraryChecks.swift','-o',t/'library-check')

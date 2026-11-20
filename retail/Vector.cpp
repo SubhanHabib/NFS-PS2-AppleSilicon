@@ -23,6 +23,7 @@ static uint64_t key(int unit,uint32_t addr) {
 void register_programs(const Program *p,uint32_t count) {
     for (uint32_t i=0;i<count;i++) programs[p[i].unit][p[i].key]=p[i].function;
 }
+void clear_programs() { for (auto &table:programs) table.clear(); for (auto &table:cache) table.clear(); }
 void code_changed(int unit) { cache[unit].clear(); }
 void reset() { vu1={}; vu1.vf[0].w[3]=fp::kOne; vtop=itop1=0; code_changed(0); code_changed(1); }
 Vu0Regs &regs(int unit) { return unit?vu1:g_cpu.vu0; }

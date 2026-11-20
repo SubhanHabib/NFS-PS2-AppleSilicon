@@ -1,17 +1,17 @@
 # PS2 disc compatibility
 
-Verification used the owner's USA Hot Pursuit 2 ISO. The owner has yet to acquire the other three titles. An unknown boot executable produces its serial and SHA-256 in the launcher.
+Verification used four personal discs. The private Apple player links an ARM64 module for each verified revision. A preview label identifies the titles whose career and race coverage is still being measured. An unknown boot executable produces its serial and SHA-256 in the launcher.
 
 | Title and revision | Identification | Observed milestone |
 | --- | --- | --- |
 | Hot Pursuit 2, USA v1.00 | SLUS_203.62, CRC 1D2818AF | Cold boot, menus and Coastal Parklands Quick Race in both Hot Pursuit and World Racing modes on ARM64. Textures, track geometry, car, HUD and generated stereo audio captured. Fresh iPhone and iPad Files UI tests imported the full ISO and reached the race. |
 | Hot Pursuit 2, Europe v1.00 | SLES-50731 | Owner disc pending. Separate boot hash and native verification required. |
 | Hot Pursuit 2, Europe v2.00 | SLES-50731 | Owner disc pending. Shares its serial with v1.00. |
-| Underground | No owner disc | Circuit race, input and saved profile untested. |
+| Underground, Europe/Australia v1.01 | SLES_519.67 | Cold launch on both mobile simulators. The native circuit rendered the Volkswagen, four racers and the lap HUD. Cross accelerated the car from 0 to 34 mph. A saved player profile and a classified finish are unverified. |
 | Underground J, Japan | No owner disc | Separate executable and tests pending. |
-| Underground 2 | No owner disc | Free-roam streaming, event entry, race finish and progress reload untested. |
+| Underground 2, Europe/Australia v2.00 | SLES_527.25 | Cold launch on both mobile simulators. Quick Race reached a three-lap circuit and Cross accelerated the car from 0 to 13 mph. Career free roam, event entry, race completion and saved progress are unverified. |
 | Underground 2 Sha_Do, Japan | No owner disc | Separate executable and tests pending. |
-| Most Wanted, standard game disc | No owner disc | Race and pursuit untested. |
+| Most Wanted, Europe v1.00, standard | SLES_535.59 | Cold launch on both mobile simulators. Strict ARM64 reached the career, alias-entry and Quick Race menus. Race and pursuit are under test. |
 | Most Wanted, Black Edition game disc | No owner disc | Independent fingerprint, race and pursuit untested. |
 | Most Wanted, Black Edition bonus video | DVD-Video | The importer identifies a conventional VIDEO_TS video volume and requests the PS2 game disc. A physical bonus disc has not been tested. |
 | PS2SDK diagnostic | HBRE_000.01 | Host regression suite and iPhone fresh-install Files, Metal, input, sound and save/relaunch tests passed. |
@@ -49,24 +49,47 @@ mkdir -p "$PRIVATE/retail/finish-check"
 (cd "$PRIVATE/retail/finish-check" && NFS_CHECK_LOAD="$PRIVATE/retail/finish-repro/iphone-7200.state" ../strict-macosx/hp2check ../boot.elf "$DISC" "$PWD/card.ps2" 7291)
 ```
 
-**Two-disc library.** A fresh iPad test imported the redistributable diagnostic through Files, saved its steering setting, then imported and drove the retail game. After app termination the library retained both entries and the diagnostic restored its prior setting. The final touch-layout build repeated this test in 346.657 seconds with zero failures. A second commercial title still needs its own disc and independent tests.
+**Two-disc library.** A fresh iPad test imported the redistributable diagnostic through Files, saved its steering setting, then imported and drove the retail game. After app termination the library retained both entries and the diagnostic restored its prior setting. The final touch-layout build repeated this test in 346.657 seconds with zero failures. Separate Files tests imported all three PAL titles on each mobile simulator, launched each, and retained the entries after restarting the app.
 
-**Platform coverage.** The host was an Apple M5 Pro running macOS 27.0 and Xcode 27.2. The iPhone 17e and 11-inch M5 iPad Pro ran iOS/iPadOS 27.2 ARM64 simulators. The device IPA is unsigned and must be re-signed by the sideloader. Physical devices were outside the requested validation scope.
+**Platform coverage.** The host was an Apple M5 Pro running macOS 27.0 and Xcode 27.2. The iPhone 17e and 11-inch M5 iPad Pro ran iOS/iPadOS 27.2 ARM64 simulators. The device IPA is unsigned and must be re-signed by the sideloader. The iPhone 16 Pro received a signed development build. Gameplay measurements use the simulators and the Mac.
 
 The Apple GS renderer rejects pixels that fail the depth test before sampling their textures and caches mip-level setup for each primitive. A fixed Mac replay from guest frame 2,200 through 2,551 took 27.64 user CPU seconds versus 34.36 before this change. Samples at frames 2,250, 2,400 and 2,550 matched byte for byte. The runs used the same Apple M5 Pro with other local workloads.
 
 The strict race log and pinned desktop reference both report a GIF path 2 A+D write to reserved GS register `0x0B`, with packet tag `000000000000000E 10000000000080FB`. The strict 2,901-frame run logged 437,994 writes to reserved registers. The visual effect of these writes is unresolved. To reproduce, cold-boot the USA ISO with the documented `hp2check` command and inspect the first `[gif] path 2` warning in stderr.
 
+## PAL disc identification and native coverage
+
+Each title has a private EE translation and an offline IOP and VU dispatch table. The Apple targets share the console runtime. The verification report distinguishes reference runs, which can collect new code on the desktop, from the strict native runs shipped in the Apple player.
+
+| Revision | Original image bytes | Stored CSO bytes | Original image SHA-256 |
+| --- | ---: | ---: | --- |
+| Underground | 2,726,166,528 | 2,208,389,228 | `20b4c16764d74733c1821645b2d8cb7e6051d10adb9ca7c5856ccd80b7b569d1` |
+| Underground 2 | 4,367,122,432 | 3,085,317,560 | `5ca94496cce5092a2ee7269de294aac27eab877ac2861022e3888ed1be018b25` |
+| Most Wanted | 4,094,197,760 | 3,634,388,596 | `5949a98565d6ccde0f0fe3176e66bd9595e3710349417719cf761382c9b2582e` |
+
+The catalog generator records the complete BOOT2 digests and verifies each secondary program against the original inventory. [PAL revision identities](tools/pal_revisions.py)
+
+On the desktop comparison, Underground and Underground 2 displayed a race, other cars, a lap counter and a speedometer by frame 4,800. Most Wanted reached its career-alias dialog. On fresh iPhone 17e and 11-inch iPad Pro simulators, Build 6 imported all four discs through Files, booted each through guest frame 1,000, returned to the library between titles, and retained all four after a cold relaunch. This also verified switching from Hot Pursuit 2 to Underground in one process after adding the relocated IOP sound driver. The earlier Build 5 stopped on that switch at guest frame 15, IOP PC `0x000B1EB0`, word `0x28A20020`.
+
+Separate mobile driving tests captured the Underground circuit on iPhone 17e Simulator and the Underground 2 circuit on iPad Simulator. The first resumed the strict frame-2,900 checkpoint after a verified cold boot. The second started from the imported compact disc.
+
+## MetalFX Temporal
+
+The player supplies the GS depth surface and eight subpixel jitter positions. A Metal compute pass estimates screen motion from consecutive rendered frames. With the option enabled on an Apple M5 Pro, 15 consecutive Coastal Parklands frames passed through MetalFX Temporal at 512 × 444 input and 1,024 × 888 output. Two runs of the same sequence measured median GPU times of 1.145 and 1.562 ms. Each median covers 14 warm frames and includes motion estimation, scaling and test readback. CPU time spent producing each guest frame is additional. The shader profile still shows software pixel shading and texture fetches. The simulator SDK lacks MetalFX. [Apple temporal scaler](https://developer.apple.com/documentation/metalfx/mtlfxtemporalscaler)
+
 ## Package and comparison
 
 | Measured private device archive | Compressed bytes |
 | --- | ---: |
-| Shared Apple launcher and artwork | 4,251,486 |
-| Increment for the linked PS2SDK diagnostic | 24,450 |
-| Increment for USA Hot Pursuit 2 | 5,498,376 |
-| Complete unsigned IPA | 9,774,312 |
+| Shared Apple launcher and artwork | 4,271,250 |
+| Increment for the linked PS2SDK diagnostic | 27,711 |
+| Increment for USA Hot Pursuit 2 | 5,543,367 |
+| Increment for PAL Underground | 8,546,058 |
+| Increment for PAL Underground 2 | 10,165,242 |
+| Increment for PAL Most Wanted | 11,190,911 |
+| Complete unsigned IPA, Build 6 | 39,744,539 |
 
-The standalone diagnostic ISO is 116,736 bytes. The manifest in the private delivery lists the IPA members and their catalog fingerprints. The USA disc consumes 3,121,184,768 bytes in the imported library, plus its small receipt and separate memory card. Compressed increments for the other titles await their native modules.
+The standalone diagnostic ISO is 116,736 bytes. The manifest in the private delivery lists the IPA members and their catalog fingerprints. The USA disc consumes 3,121,184,768 bytes in the imported library, plus its small receipt and separate memory card. The three PAL increments use cumulative device builds from the same generated objects.
 
 The matching HP2 runtime was also built as a Debian 13 x86-64 ELF. Its restored-state comparison loaded the genuine Apple race-grid state at frame 2,200 and independently rendered the starting countdown at frame 2,209. The two grid captures matched at 174,664 of 227,328 pixels, with RGB root-mean-square difference 3.335 on a 0–255 scale. A longer x86-64 replay from that grid accelerated the Viper to 69 on the HUD and reached guest frame 2,511. In a separate Linux cold boot the full USA ISO reached the on-track camera sequence at frame 2,100, then reached the requested 2,350-frame limit after 11,550,797,460 guest cycles. These runs used the upstream headless renderer under x86-64 CPU emulation on the Mac.
 

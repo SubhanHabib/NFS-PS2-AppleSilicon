@@ -4,12 +4,6 @@ import Foundation
 import MetalKit
 import SwiftUI
 
-struct GuestPicture {
-    let pixels: Data
-    let width, height: Int
-    let number: UInt64
-}
-
 // Only one Emotion Engine session runs in the process. The render and sound
 // callbacks transfer owned bytes before the guest reuses its working buffers.
 final class RetailOutput {
@@ -23,7 +17,9 @@ final class RetailOutput {
     private var engine: AVAudioEngine?
     private var clock:Timer?
     private var previousPicture:UInt64=0, presentationTime:TimeInterval=0
-    func reset() throws {
+    private var guestHz=59.94
+    func reset(pal:Bool) throws {
+        guestHz=pal ? 50 : 59.94
         videoLock.lock(); latest=nil; videoLock.unlock()
         previousPicture=0; presentationTime=0
         soundLock.lock(); read=0; write=0; available=0; produced=0; primed=false; prebuffer=2400; soundLock.unlock()
@@ -108,7 +104,7 @@ final class RetailOutput {
     func show(_ p:UnsafePointer<UInt32>,_ w:UInt32,_ h:UInt32,_ n:UInt64) {
         let now=ProcessInfo.processInfo.systemUptime
         if previousPicture>0,n>previousPicture,n-previousPicture<10 {
-            let due=presentationTime+Double(n-previousPicture)/59.94
+            let due=presentationTime+Double(n-previousPicture)/guestHz
             if due>now { Thread.sleep(forTimeInterval:due-now) }
             presentationTime=max(due,now)
         } else { presentationTime=now }
@@ -116,7 +112,12 @@ final class RetailOutput {
         #if targetEnvironment(simulator)
         SimulatorDrive.shared.video(n,p,w,h)
         #endif
-        let frame=GuestPicture(pixels:Data(bytes:p,count:Int(w)*Int(h)*4),width:Int(w),height:Int(h),number:n)
+        var frame=GuestPicture(pixels:Data(bytes:p,count:Int(w)*Int(h)*4),width:Int(w),height:Int(h),number:n)
+        var x:Float=0,y:Float=0
+        if let depth=hp2_temporal_depth(w,h,&x,&y) {
+            frame.depth=Data(bytes:depth,count:Int(w)*Int(h)*4)
+            frame.jitter=SIMD2(x,y)
+        }
         videoLock.lock(); latest=frame; videoLock.unlock()
     }
     func picture() -> GuestPicture? { videoLock.lock(); defer { videoLock.unlock() }; return latest }
@@ -125,12 +126,22 @@ final class RetailOutput {
 final class DiscRenderer:NSObject,MTKViewDelegate {
     let queue:MTLCommandQueue
     let pipeline:MTLRenderPipelineState
+    let library: MTLLibrary
+    private var temporal: DiscTemporalScaler?
+    private var configuration: [Int] = []
+    private struct Upload {
+        let color: MTLTexture
+        let depth: MTLTexture?
+        let free = DispatchSemaphore(value:1)
+    }
+    private var uploads: [Upload] = []
+    private var slot=0
     var last:UInt64?
     init(_ view:MTKView) throws {
         guard let gpu=view.device,let q=gpu.makeCommandQueue(),let lib=gpu.makeDefaultLibrary() else {
             throw DiscError("Could not initialize the Metal display.")
         }
-        queue=q
+        queue=q; library=lib
         let desc=MTLRenderPipelineDescriptor()
         desc.vertexFunction=lib.makeFunction(name:"disc_vertex");desc.fragmentFunction=lib.makeFunction(name:"disc_pixel")
         desc.colorAttachments[0].pixelFormat=view.colorPixelFormat
@@ -141,11 +152,35 @@ final class DiscRenderer:NSObject,MTKViewDelegate {
         guard let frame=RetailOutput.shared.picture(),last != frame.number,let gpu=view.device,
               let drawable=view.currentDrawable,let pass=view.currentRenderPassDescriptor,
               let cmd=queue.makeCommandBuffer() else { return }
-        let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.rgba8Unorm,width:frame.width,height:frame.height,mipmapped:false)
-        desc.usage = .shaderRead
-        guard let image=gpu.makeTexture(descriptor:desc) else { return }
-        frame.pixels.withUnsafeBytes { image.replace(region:MTLRegionMake2D(0,0,frame.width,frame.height),mipmapLevel:0,withBytes:$0.baseAddress!,bytesPerRow:frame.width*4) }
-        guard let encoder=cmd.makeRenderCommandEncoder(descriptor:pass) else { return }
+        let enabled=UserDefaults.standard.bool(forKey:"temporalUpscaling") && DiscTemporalScaler.supported
+        let key=[frame.width,frame.height,drawable.texture.width,drawable.texture.height,enabled ? 1:0]
+        if key != configuration {
+            configuration=key;uploads=[];slot=0
+            temporal=enabled ? DiscTemporalScaler(device:gpu,library:library,width:frame.width,height:frame.height,target:view.drawableSize) : nil
+            func make(_ format:MTLPixelFormat,_ usage:MTLTextureUsage)->MTLTexture? {
+                let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:frame.width,height:frame.height,mipmapped:false)
+                desc.usage=usage;desc.storageMode = .shared
+                return gpu.makeTexture(descriptor:desc)
+            }
+            for _ in 0..<3 {
+                guard let color=make(.rgba8Unorm,(temporal?.colorUsage ?? []).union(.shaderRead)) else { break }
+                uploads.append(Upload(color:color,depth:temporal.flatMap { make(.r32Float,$0.depthUsage.union(.shaderRead)) }))
+            }
+            hp2_temporal_enable(temporal != nil && uploads.allSatisfy { $0.depth != nil } && !uploads.isEmpty ? 1:0)
+        }
+        guard !uploads.isEmpty else { return }
+        let upload=uploads[slot]
+        guard upload.free.wait(timeout:.now()) == .success else { return }
+        slot=(slot+1)%uploads.count
+        let region=MTLRegionMake2D(0,0,frame.width,frame.height)
+        frame.pixels.withUnsafeBytes { upload.color.replace(region:region,mipmapLevel:0,withBytes:$0.baseAddress!,bytesPerRow:frame.width*4) }
+        var image=upload.color
+        if let temporal,let depth=upload.depth,let values=frame.depth {
+            values.withUnsafeBytes { depth.replace(region:region,mipmapLevel:0,withBytes:$0.baseAddress!,bytesPerRow:frame.width*4) }
+            image=temporal.encode(cmd,color:upload.color,depth:depth,frame:frame) ?? image
+        } else { temporal?.reset() }
+        guard let encoder=cmd.makeRenderCommandEncoder(descriptor:pass) else { upload.free.signal();return }
+        cmd.addCompletedHandler { _ in upload.free.signal() }
         encoder.setRenderPipelineState(pipeline);encoder.setFragmentTexture(image,index:0)
         encoder.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3)
         encoder.endEncoding();cmd.present(drawable);cmd.commit();last=frame.number

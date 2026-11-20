@@ -30,6 +30,19 @@ final class SimulatorDrive {
     private var driver=DriveState()
     private let extended=ProcessInfo.processInfo.environment["NFS_PS2_LONG_DRIVE"]=="1"
     private let manualAfterStart=ProcessInfo.processInfo.environment["NFS_PS2_TEST_TOUCH"]=="1"
+    private var seenButtons:UInt16=0
+    private var sawLeftStick=false, sawRightStick=false, reportedControls=false
+    private func checkControls() {
+        let pad=hp2_test_polled_pad()
+        seenButtons |= UInt16(truncatingIfNeeded:pad)
+        if UInt16(truncatingIfNeeded:pad >> 32) != 0x8080 { sawLeftStick=true }
+        if UInt16(truncatingIfNeeded:pad >> 16) != 0x8080 { sawRightStick=true }
+        if seenButtons & 0xc0a0 == 0xc0a0, sawLeftStick, sawRightStick {
+            reportedControls=true
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName("org.nfsrecomp.ps2.test.touch-controls" as CFString),nil,nil,true)
+        }
+    }
     private var resultSeen=false
     private var checkedResume=false
     private var overridePad:(until:UInt64,buttons:UInt16,axis:UInt8)?
@@ -61,6 +74,14 @@ final class SimulatorDrive {
         try? data.write(to:documents.appendingPathComponent(name),options:.atomic)
     }
     func video(_ n:UInt64,_ pixels:UnsafePointer<UInt32>,_ w:UInt32,_ h:UInt32) {
+        if ProcessInfo.processInfo.environment["NFS_PS2_PAL_PREVIEW"]=="1" {
+            let transitions:[UInt64:UInt16]=[175:8,184:0,300:0x4000,308:0,620:8,630:0,850:0x4000,860:0]
+            if let value=transitions[n] { hp2_input(value,128) }
+            if n==1000 {
+                CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),CFNotificationName("org.nfsrecomp.ps2.test.pal-preview" as CFString),nil,nil,true)
+            }
+            return
+        }
         guard active else { return }
         if started==0 { started=ProcessInfo.processInfo.systemUptime }
         if !checkedResume {
@@ -115,6 +136,7 @@ final class SimulatorDrive {
         if n==2400 && ProcessInfo.processInfo.environment["NFS_PS2_CAPTURE_OUTPUT"]=="1" {
             DispatchQueue.main.async { RetailOutput.shared.captureOutput() }
         }
+        if manualAfterStart && n>2901 && !reportedControls { checkControls() }
         if !manualAfterStart || n<2901 { hp2_input(pad,stick) }
         else if n==2901 { hp2_input(0,128) }
         if n==2000 {

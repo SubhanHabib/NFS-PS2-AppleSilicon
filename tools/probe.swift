@@ -31,7 +31,8 @@ import CryptoKit
                     let type = bytes.u16(16)
                     kind = [0xff80,0xff81].contains(type) || name.hasSuffix(".IRX") ? "IOP ELF/IRX" : "ELF"
                 } else if name.hasSuffix(".IRX") || name.hasSuffix(".OVL") || name.hasSuffix(".XFF") ||
-                         name.hasSuffix(".IMG") && name.hasPrefix("IOPRP") { kind="Candidate container or overlay" }
+                         name.hasSuffix(".IMG") && name.hasPrefix("IOPRP") ||
+                         name.hasSuffix(".BUN") && name.hasPrefix("IRX") { kind="Candidate container or overlay" }
                 if let kind {
                     var digest=SHA256()
                     for part in file.extents {

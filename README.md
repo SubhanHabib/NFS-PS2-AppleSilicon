@@ -4,13 +4,15 @@ The private development player imports a personal disc through Files and launche
 
 ## Player
 
-Sideload the unsigned device IPA with a sideloader that re-signs it. Open **NFS PS2 Recomps**, tap **Choose ISO** and select the original PS2 image. Import makes a private read-only copy and can take several minutes from a cloud provider. An interrupted import can be retried. The library opens the installed copy on subsequent launches. Each revision has its own memory-card directory. The app also accepts extracted folders with the metadata described below.
+Sideload the unsigned device IPA with a sideloader that re-signs it. Open **NFS PS2 Recomps**, tap **Choose disc image** and select a PS2 ISO or lossless CISO v1 (.cso) image. CSO imports retain their compression and original sector addresses. Import makes a private read-only copy and can take several minutes from a cloud provider. An interrupted import can be retried. The library opens the installed copy on subsequent launches. Each revision has its own memory-card directory. The app also accepts extracted folders with the metadata described below.
 
-Hot Pursuit 2 uses the original game's menu and card-format prompts. **Start** opens the title screen, **Gas ×** confirms, and **Back △** returns to the previous game menu. **Help ○** opens its control guide. During a race, hold **Gas ×** to accelerate, **Brake □** to brake and **Left** or **Right** to steer. A connected extended game controller maps its left stick, D-pad, face buttons and triggers. On Mac, the onscreen controls accept mouse input. A native-only dispatch miss ends the session and displays the guest address or vector-program hash.
+On iPhone and iPad, each retail game opens in landscape with the same translucent controller as NFS PS3 Recomps. In Hot Pursuit 2, **START** opens the title screen or pauses a race. **✕** confirms and accelerates, **□** brakes, **△** goes back, and **○** opens the game's help. Steer with the left floating stick or the D-pad. The four shoulder buttons sit along the top edge, and **MENU** beneath SELECT and START opens the launcher menu to resume or return to the library. A connected extended controller hides the overlay and supplies both sticks and the PlayStation buttons. The Mac player has onscreen controls for mouse input. A native-only dispatch miss ends the session and displays the guest address or vector-program hash.
+
+The library has an optional **MetalFX Temporal upscaling** switch on supported devices. It starts off. The scaler combines each new frame with prior frames, using GS depth, subpixel jitter and motion estimated from consecutive pictures. It scales up to 2× in each dimension within the drawable. The software GS still draws the original frame. The simulator uses the ordinary Metal display path. See [per-disc results, race coverage and timings](COMPATIBILITY.md).
 
 ## Maintainer build on Apple Silicon
 
-The commands use Xcode including the Metal toolchain, XcodeGen, CMake, Ninja, Python 3 and Git. Set the private directory outside the checkout. The toolchain download for the fixture is pinned and SHA-256 checked. For a clean build, place the owner's Twin Rings PNG at `$PRIVATE/art/TwinRings.png`. The build also accepts the owner's existing adjacent `nfs-ps3-recomp` checkout at commit `3be5283` as the icon source.
+The commands use Xcode including the Metal toolchain, XcodeGen, CMake, Ninja, Python 3 and Git. The mobile retail build reads the original PS3 touch controller from the owner's inFAMOUSreborn Git checkout. Set `INFAMOUS_FORK` to its path if it is outside the default sibling location. The build verifies the file from commit `7da6c1e3250b724b2f57b4a4ca712ee6694d5c46` before compiling it. Set the private directory outside the checkout. The toolchain download for the fixture is pinned and SHA-256 checked. For a clean build, place the owner's Twin Rings PNG at `$PRIVATE/art/TwinRings.png`. The build also accepts the owner's existing adjacent `nfs-ps3-recomp` checkout at commit `3be5283` as the icon source.
 
 ```sh
 PRIVATE=/absolute/path/to/PS2-maintainer
@@ -28,7 +30,24 @@ done
 python3 tools/build.py "$PRIVATE" --hp2
 ```
 
-The player outputs are `$PRIVATE/products/NFS-PS2-unsigned.ipa`, `$PRIVATE/products/macosx/NFSPS2.app` and `$PRIVATE/products/iphonesimulator/NFSPS2.app`. To measure the shared launcher, run `python3 tools/build.py "$PRIVATE" --baseline --sdk iphoneos`. Omitting both switches builds a diagnostic-only app. Baseline products use their own directory. Running the diagnostic-only build writes to the main products directory, so build with `--hp2` last for the retail package.
+For the four-game build, set `UG`, `UG2` and `MW` to the three original PAL ISOs. Run each offline comparison through the same menu inputs before compiling the title's ARM64 code. The comparison commands may take several minutes per disc.
+
+```sh
+for image in "$UG" "$UG2" "$MW"; do
+    python3 tools/inspect_disc.py "$PRIVATE" "$image"
+    python3 tools/pal_reference.py "$PRIVATE" "$image" build
+    python3 tools/pal_reference.py "$PRIVATE" "$image" record
+    python3 tools/pal_reference.py "$PRIVATE" "$image" learn --frames 5000
+    python3 tools/pal_reference.py "$PRIVATE" "$image" census --frames 3500
+    python3 tools/pal_native.py "$PRIVATE" "$image"
+done
+for sdk in macosx iphoneos iphonesimulator; do
+    python3 tools/build_retail.py "$PRIVATE" "$sdk" --pal
+done
+python3 tools/build.py "$PRIVATE" --pal
+```
+
+The player outputs are `$PRIVATE/products/NFS-PS2-unsigned.ipa`, `$PRIVATE/products/macosx/NFSPS2.app` and `$PRIVATE/products/iphonesimulator/NFSPS2.app`. For a compact personal library, use `python3 tools/compress_disc.py "$UG" "$PRIVATE/revisions/$IMAGE_SHA256/inventory.json" /private/Underground.cso` with the inventory digest for the same ISO.
 
 Use a disposable directory for headless screenshots and card data. The test writes PPM frames there and returns a nonzero exit status on a coverage miss.
 
@@ -42,9 +61,28 @@ python3 tools/sim_drive.py "$PRIVATE" "$SIMULATOR_UDID" "$DISC"
 
 Use a dedicated simulator whose name begins with `NFS PS2 ` for the fresh-install test. The UI test reinstalls the app on that simulator. The separate driving test imports a local test image, supplies reproducible controller events and records frame timing and raw stereo output inside the simulator's Documents. Use `test_sim.py "$PRIVATE" "$SIMULATOR_UDID" --iso "$DISC"` to import the game through the system Files picker, enter a race, and press the onscreen driving controls. Add `--two-discs` to import the diagnostic first, save its steering setting, drive the retail game, and verify both library entries and the diagnostic save after relaunch. No simulator-only driving code is compiled into the device or Mac executable.
 
+To replay a PAL race selection on ARM64 Mac, set `HASH` to its full image fingerprint from the compatibility table, `ISO` to that disc, and `TAG` to `ug`, `ug2` or `mw`. The input sequence starts from an empty memory card. A strict dispatch stop reports its PC or VU hash. The private dump can be passed to `pal_native.py --miss-dir "$CHECK"` to include an observed EE overlay in the next offline build.
+
+```sh
+CHECK="$PRIVATE/retail/pal/$TAG/replay"
+PAD="$(pwd)/Tests/pal-quick-race.pad"
+mkdir -p "$CHECK"
+(cd "$CHECK" && PS2_DUMP="$CHECK/miss.ram" NFS_CHECK_CAPTURE_EVERY=100 \
+    "../strict-macosx/hp2check" "$PRIVATE/revisions/$HASH/boot.elf" "$ISO" "$CHECK/card.ps2" 5000 "$PAD" > run.log 2>&1)
+```
+
+To verify the MetalFX pass on supported Mac hardware, save a strict Hot Pursuit 2 race state using the checkpoint controls below. Render a consecutive sequence with `NFS_CHECK_LOAD="$STATE"`, `NFS_CHECK_TEMPORAL=1` and `NFS_CHECK_CAPTURE_EVERY=1` from `$CHECK/frames`, redirecting standard error to `$CHECK/frame.log`. The frame limit is the absolute guest frame number, including the restored state. Compile the same shader and Swift scaler as the player.
+
+```sh
+xcrun -sdk macosx metal -c apple/Triangle.metal -o "$CHECK/shaders.air"
+xcrun -sdk macosx metallib "$CHECK/shaders.air" -o "$CHECK/shaders.metallib"
+xcrun swiftc -O -D HP2_NATIVE apple/TemporalScaler.swift Tests/TemporalCheck.swift -o "$CHECK/temporal-check"
+"$CHECK/temporal-check" "$CHECK" "$CHECK/shaders.metallib" "$CHECK/output.ppm"
+```
+
 ## Native execution
 
-The HP2 comparison pins the exact runtime used by the upstream Linux race setup and applies its seven default compatibility and controller patches. The desktop comparison may execute interpreted code while collecting traces. The Apple player links an explicit source list. It includes offline-generated EE functions, IOP operations specialized for each relocated guest address and instruction word, and precompiled VU functions keyed by uploaded microcode. A new IOP word, EE target or VU key stops execution. Standard disc, I/O, controller, card, GS, IPU and SPU2 services are native C++. The GS rasterizer produces textured pixels on the CPU. A precompiled Metal shader presents them. SPU2 delivers stereo samples to AVAudioEngine. Apple’s time-pitch unit matches playback to measured guest speed when rendering falls behind. The Apple display caps presentation at the original NTSC rate. The startup-movie skip is generated by the upstream utility from the owner's verified executable.
+The HP2 comparison pins the exact runtime used by the upstream Linux race setup and applies its seven default compatibility and controller patches. The desktop comparison may execute interpreted code while collecting traces. The Apple player links an explicit source list. It includes offline-generated EE functions, IOP operations specialized for each relocated guest address and instruction word, and precompiled VU functions keyed by uploaded microcode. A new IOP word, EE target or VU key stops execution. Standard disc, I/O, controller, card, GS, IPU and SPU2 services are native C++. The GS rasterizer produces textured pixels on the CPU. A precompiled Metal shader presents them. SPU2 delivers stereo samples to AVAudioEngine. Apple’s time-pitch unit matches playback to measured guest speed when rendering falls behind. Presentation uses the disc region’s nominal cadence of 50 Hz for PAL and 59.94 Hz for NTSC. The startup-movie skip is generated by the upstream utility from the owner's verified executable.
 
 The public diagnostic uses the newer pinned translator to exercise integer, FPU, MMI, delay slots, VIF uploads, GIF output and a simple IOP sound driver. Its native tests check a missing EE entry, a different VU program, steering-dependent vertices and SPU2 output. Its JSON save verifies the library's persistence path. Retail games use PS2 memory cards.
 
@@ -61,11 +99,15 @@ python3 tools/build.py "$PRIVATE" --baseline --sdk iphoneos
 python3 tools/build.py "$PRIVATE" --sdk iphoneos
 mkdir -p "$PRIVATE/validation"
 cp "$PRIVATE/products/NFS-PS2-unsigned.ipa" "$PRIVATE/validation/fixture-only.ipa"
-python3 tools/build.py "$PRIVATE" --hp2
+mkdir -p "$PRIVATE/validation/pal-sizes"
+python3 tools/build.py "$PRIVATE" --hp2 --sdk iphoneos
+cp "$PRIVATE/products/NFS-PS2-unsigned.ipa" "$PRIVATE/validation/pal-sizes/hp2.ipa"
+python3 tools/measure_pal.py "$PRIVATE"
+python3 tools/build.py "$PRIVATE" --pal
 python3 tools/package.py "$PRIVATE" /absolute/path/to/private-delivery
 ```
 
-The package manifest lists every IPA member, native revision, package and imported-image size, and SHA-256. Use `tools/test_sim.py "$PRIVATE" "$SIMULATOR_UDID" --iso "$DISC"` for the retail Files test. The optional `--case save` and `--case reload` paths in the simulator driver exercise the in-game memory-card screens with a dedicated test library.
+The package manifest lists every IPA member, native revision, package and imported-image size, and SHA-256. Use `tools/test_sim.py "$PRIVATE" "$SIMULATOR_UDID" --iso "$DISC"` for the retail Files test. Pass `--iso "$DISC" --pal "$UG_CSO" "$UG2_CSO" "$MW_CSO"` to test all four retail imports and launches in one library, including cold relaunch. The optional `--case save` and `--case reload` paths in the simulator driver exercise the in-game memory-card screens with a dedicated test library.
 
 ### Linux comparison from the same Mac
 

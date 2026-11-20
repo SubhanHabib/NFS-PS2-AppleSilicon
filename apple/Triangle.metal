@@ -19,3 +19,34 @@ fragment float4 disc_pixel(DiscVarying p [[stage_in]],texture2d<float> frame [[t
     constexpr sampler s(coord::normalized, address::clamp_to_edge,filter::linear);
     return float4(frame.sample(s,p.uv).rgb,1);
 }
+
+// Estimate backward motion between successive guest color buffers. Each 8x8
+// tile searches coarse-to-fine in guest pixels. Flat tiles prefer zero motion.
+kernel void disc_motion(texture2d<float,access::read> current [[texture(0)]],
+                        texture2d<float,access::read> previous [[texture(1)]],
+                        texture2d<half,access::write> field [[texture(2)]],
+                        constant float2 &jitterDelta [[buffer(0)]],
+                        uint2 tile [[thread_position_in_grid]]) {
+    int2 size=int2(current.get_width(),current.get_height()), origin=int2(tile)*8;
+    if(any(origin>=size)) return;
+    int2 best=0;
+    for(int step=8;step>=1;step/=2) {
+        int2 center=best;
+        float score=1e8;
+        for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+            int2 d=center+int2(x,y)*step;
+            float cost=0.0015*float(abs(d.x)+abs(d.y));
+            for(int v=1;v<8;v+=3) for(int u=1;u<8;u+=3) {
+                int2 p=min(origin+int2(u,v),size-1);
+                float3 a=current.read(uint2(p)).rgb,b=previous.read(uint2(clamp(p+d,int2(0),size-1))).rgb;
+                cost+=dot(abs(a-b),float3(0.26,0.53,0.21));
+            }
+            if(cost<score) { score=cost;best=d; }
+        }
+    }
+    half2 vector=half2(float2(best)+jitterDelta);
+    for(int y=0;y<8;y++) for(int x=0;x<8;x++) {
+        int2 p=origin+int2(x,y);
+        if(all(p<size)) field.write(half4(vector,0,0),uint2(p));
+    }
+}

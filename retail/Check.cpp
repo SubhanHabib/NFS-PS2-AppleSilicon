@@ -1,0 +1,62 @@
+#include "Bridge.h"
+#include "ps2/system.hpp"
+#include "ps2/state_request.hpp"
+#include "../Tests/Drive.h"
+#include <cstring>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <vector>
+struct PadEvent { uint64_t begin,end; unsigned buttons,axis; };
+static std::vector<PadEvent> sequence;
+static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
+    static bool restored=false,saved=false;
+    if (!restored && getenv("NFS_CHECK_LOAD")) {
+        restored=true;ps2::request_state_operation(true,getenv("NFS_CHECK_LOAD"),nullptr);
+        return;
+    }
+    if (!saved && getenv("NFS_CHECK_SAVE") && getenv("NFS_CHECK_FRAME") && f>=strtoull(getenv("NFS_CHECK_FRAME"),nullptr,10)) {
+        saved=true;ps2::request_state_operation(false,getenv("NFS_CHECK_SAVE"),nullptr);
+    }
+    unsigned mask = f>=300 && (f%300)<9 ? (f<309?8:0x4000):0;
+    uint8_t stick=128;
+    if (f>=2200) mask=0x4000;
+    if (f>=2450 && f<2480) stick=74;
+    if (f>=2500 && f<2530) stick=185;
+    if (f>=2550 && f<2585) mask=0x8000;
+    if (f>=2600) {
+        static DriveState driver{};
+        drive_road(&driver,p,w,h,f);
+        mask=driver.buttons;stick=driver.stick;
+        if (!(f%300)) fprintf(stderr,"[test pad] frame %llu road %.1f %.1f heading %.1f stick %u\n",(unsigned long long)f,driver.dx,driver.dy,driver.heading,stick);
+    }
+    if(!sequence.empty()) {
+        mask=0; stick=128;
+        for(const auto &e:sequence) if(f>=e.begin && f<e.end) { mask|=e.buttons;stick=e.axis; }
+    }
+    hp2_input(mask,stick);
+    if ((f%(sequence.empty()?150:45))==0) {
+        char name[60]; snprintf(name,sizeof(name),"strict-%05llu.ppm",(unsigned long long)f);
+        if (auto fp=fopen(name,"wb")) {
+            fprintf(fp,"P6\n%u %u\n255\n",w,h);
+            for(size_t i=0;i<size_t(w)*h;i++) fwrite(p+i,3,1,fp);
+            fclose(fp);
+        }
+    }
+}
+int main(int argc,char **argv) {
+    if(argc!=5 && argc!=6) { fprintf(stderr,"Usage: hp2check BOOT_ELF ISO CARD FRAME_LIMIT [PAD_SEQUENCE]\n");return 2; }
+    if(argc==6) {
+        std::ifstream script(argv[5]);
+        uint64_t first,duration;std::string mask;unsigned axis;
+        while(script>>first>>duration>>mask>>axis) sequence.push_back({first,first+duration,unsigned(strtoul(mask.c_str(),nullptr,0)),axis});
+        if(!script.eof() || sequence.empty()) return 2;
+    }
+    std::ifstream in(argv[1],std::ios::binary);
+    std::vector<uint8_t> elf{std::istreambuf_iterator<char>(in),{}};
+    char reason[256]{};
+    int code=hp2_play(elf.data(),elf.size(),argv[2],argv[3],strtoull(argv[4],nullptr,10),video,nullptr,reason,sizeof reason);
+    fprintf(stderr,"strict HP2 result %d: %s\n",code,reason);
+    return code;
+}

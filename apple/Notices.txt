@@ -1,0 +1,5 @@
+The owner selected the Twin Rings artwork from the local PS3 launcher at commit 3be5283 for the private Apple builds.
+
+The native player uses ps2-native-recomp under the MIT license. Hot Pursuit 2 uses the pinned 5d1ebbcf runtime and the MIT-licensed compatibility patches from nfshp2-recomp at a0f22e12. The PS2SDK diagnostic uses ps2-native-recomp at 74912bd8. See ps2-native-recomp.txt, nfshp2-recomp.txt and hp2-patches.txt.
+
+The diagnostic uses PS2SDK GIF and GS definitions under the Academic Free License 2.0. See ps2sdk.txt. The maintainer builds it with the ps2dev v2.0.0 toolchain. The player includes precompiled ARM64 code and requires a separately supplied disc image.

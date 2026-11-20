@@ -1,0 +1,61 @@
+# PS2 disc compatibility
+
+Verification used the owner's USA Hot Pursuit 2 ISO. The owner has yet to acquire the other three titles. An unknown boot executable produces its serial and SHA-256 in the launcher.
+
+| Title and revision | Identification | Observed milestone |
+| --- | --- | --- |
+| Hot Pursuit 2, USA v1.00 | SLUS_203.62, CRC 1D2818AF | Cold boot, menus and Coastal Parklands Quick Race on ARM64. Textures, track geometry, car, HUD and generated stereo audio captured. The iPhone Files UI test imported the full ISO and reached the race. |
+| Hot Pursuit 2, Europe v1.00 | SLES-50731 | Owner disc pending. Separate boot hash and native verification required. |
+| Hot Pursuit 2, Europe v2.00 | SLES-50731 | Owner disc pending. Shares its serial with v1.00. |
+| Underground | No owner disc | Circuit race, input and saved profile untested. |
+| Underground J, Japan | No owner disc | Separate executable and tests pending. |
+| Underground 2 | No owner disc | Free-roam streaming, event entry, race finish and progress reload untested. |
+| Underground 2 Sha_Do, Japan | No owner disc | Separate executable and tests pending. |
+| Most Wanted, standard game disc | No owner disc | Race and pursuit untested. |
+| Most Wanted, Black Edition game disc | No owner disc | Independent fingerprint, race and pursuit untested. |
+| Most Wanted, Black Edition bonus video | DVD-Video | The importer identifies a conventional VIDEO_TS video volume and requests the PS2 game disc. A physical bonus disc has not been tested. |
+| PS2SDK diagnostic | HBRE_000.01 | Host regression suite and iPhone fresh-install Files, Metal, input, sound and save/relaunch tests passed. |
+
+## Hot Pursuit 2 USA
+
+| Field | Value |
+| --- | --- |
+| Full ISO SHA-256 | `9aaa58f238dd2e17814945c0802f327ba36c94a8391d5d7ea43a03a89066cbcb` |
+| Original / imported ISO length | 3,121,184,768 bytes |
+| BOOT2 file | `SLUS_203.62;1` |
+| Boot ELF SHA-256 | `7335b8ed479481082c648958f4b5be4da65b74d042d0ab2f5237df801eafacc2` |
+| Boot ELF location | Sector 1,522,871, length 2,321,608 bytes, entry PC 0x00100008 |
+| Offline EE translation | 406,319 decoded instructions, 5,489 function starts, 37,522 entry labels |
+| Offline IOP translation | 78,508 relocated PC/word pairs accepted from the census and executable IRX sections used for bring-up |
+| Offline vector translation | 75 VU programs including 23 jump targets |
+| Import policy | BOOT2 filename, boot SHA-256, and SHA-256 checks for the inventoried secondary programs. The full image digest names the installed copy. |
+| Intro movies | The verified upstream no-intro option clears eleven startup movie paths in memory. Testing started after those movies. |
+
+The first strict run stopped at frame 112 in MCMAN at IOP PC `0x00036A3C`, instruction `0x3C020004`. At guest frame 2,901 a subsequent run counted 74,591,815 native IOP instructions and 37,640,735 native vector calls. EE, IOP and VU dispatch misses were all zero. The comparison recorded the relocated executable sections of SIO2MAN, MTAPMAN, PADMAN, LIBSD, SDRDRV, MCMAN, MCSERV, USBD, LGDEV and STREAM from IRX253. Regenerating the static IOP translation allowed the next strict ARM64 run to reach its 3,500-frame test limit. IRX243 is also on the disc. Its files are inventoried and fingerprinted. The observed boot loaded IRX253.
+
+**Driving.** The iPhone and iPad simulators displayed the Viper GTS on Coastal Parklands with all four racers, lap count, speedometer and minimap. Repeatable controller inputs exercised acceleration, opposite steering inputs and braking. The recorded non-silent iPad mixer output covers 15.02 seconds at 48 kHz in stereo. A timed iPhone pass processed 6,000 guest vertical blanks in 475.325 elapsed seconds while other jobs were running. This is a simulator measurement.
+
+**Persistence.** The strict native Mac runner selected Options → Save/Load → Save, confirmed formatting on its dedicated blank memory card, and reached the game's “Game settings saved successfully!” screen. A new process reopened the resulting 8,650,752-byte card and the game displayed “Game settings loaded successfully!” The iPhone 17e simulator independently formatted its own card and showed the same success message at frame 2,160. After termination, the next app process loaded settings and showed the confirmation at frame 375. The iPhone card SHA-256 was `4727d34aeb29e729ce97e9b2258749d0259045b47d2afe94b3712ab8f707e025`. These checks cover the game settings save.
+
+**Race finish.** The two-lap finish and reward screen require a verified continuous driving run. The short Files test's capture point is early in lap one. One long-running test driver hit a tree and continued applying throttle. A race-entry screenshot or a completed short test is insufficient evidence of a finish.
+
+**Platform coverage.** ARM64 macOS and iOS 27.2 ARM64 simulators were exercised. The device IPA is unsigned and must be re-signed by the sideloader. Physical devices were outside the requested validation scope.
+
+## Package and comparison
+
+| Measured private device archive | Compressed bytes |
+| --- | ---: |
+| Shared Apple launcher and artwork | 4,251,368 |
+| Increment for the linked PS2SDK diagnostic | 24,522 |
+| Increment for USA Hot Pursuit 2 | 5,495,395 |
+| Complete unsigned IPA | 9,771,285 |
+
+The standalone diagnostic ISO is 116,736 bytes. The manifest in the private delivery lists the IPA members and their catalog fingerprints. The USA disc consumes 3,121,184,768 bytes in the imported library, plus its small receipt and separate memory card. Compressed increments for the other titles await their native modules.
+
+The matching HP2 runtime was also built as a Debian 13 x86-64 ELF. Its restored-state comparison loaded the genuine Apple race-grid state at frame 2,200 and independently rendered the starting countdown at frame 2,209. This is a state-interchange check. The cold-start Linux run is tracked separately.
+
+## Sources
+
+The [pinned Linux HP2 project](https://github.com/gabegm/nfshp2-recomp/tree/a0f22e12abd99a455d3e45c6c36beae37489df67) identifies the US ELF, builds from a personal ISO, and pins the [race comparison runtime](https://github.com/exoteric33/ps2-native-recomp/tree/5d1ebbcf133cb3c31df75a294dbe38e30734c1ce). The [Windows project](https://github.com/ZloiKILLER/nfshp2-port-win/tree/da838179be46821eb10c306326504320850733fc) distinguishes the European revisions. The diagnostic uses the [newer native toolchain](https://github.com/exoteric33/ps2-native-recomp/tree/74912bd8e57c327a02242cde4df36f12e986a2c0) and [PS2SDK](https://github.com/ps2dev/ps2sdk). The other evaluated recompiler documents its R3000A IRX interpreter in [ps2xIOP](https://github.com/ran-j/PS2Recomp/blob/e5636981a1c9de368f6b71e819c3dc188dfedbf4/ps2xIOP/README.md).
+
+Disc identification, hardware behavior and Apple signing references are the [PCSX2 CD/DVD implementation](https://github.com/PCSX2/pcsx2/blob/master/pcsx2/CDVD/CDVD.cpp), [ps2tek](https://psi-rockin.github.io/ps2tek/index.html) and [Apple Platform Security](https://support.apple.com/guide/security/app-code-signing-process-sec7c917bf14/web).

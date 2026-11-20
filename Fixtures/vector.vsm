@@ -1,0 +1,5 @@
+.vu
+.text
+    nop    iaddiu vi01, vi00, 17
+    nop[E] iaddiu vi02, vi01, 5
+    nop    nop

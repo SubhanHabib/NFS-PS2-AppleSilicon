@@ -1,0 +1,95 @@
+#if targetEnvironment(simulator) && HP2_NATIVE
+import Foundation
+import Vision
+
+// Launcher integration test. Touch input and physical controllers keep their
+// usual routes. This optional, deterministic controller lives on the simulator.
+final class SimulatorDrive {
+    static let shared=SimulatorDrive()
+    private let active=["NFS_PS2_TEST_DRIVE","NFS_PS2_PAD_REPLAY"].contains { ProcessInfo.processInfo.environment[$0]=="1" }
+    private let scenario=ProcessInfo.processInfo.environment["NFS_PS2_TEST_CASE"] ?? "race"
+    private let documents=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0]
+    private var audio:FileHandle?
+    private var range:ClosedRange<UInt64> = 0...0
+    private var started:TimeInterval=0
+    private var frame:UInt64=0
+    private var driver=DriveState()
+    private let extended=ProcessInfo.processInfo.environment["NFS_PS2_LONG_DRIVE"]=="1"
+    private var resultSeen=false
+    private func inspectResult(_ n:UInt64,_ pixels:UnsafePointer<UInt32>,_ w:UInt32,_ h:UInt32) {
+        guard extended,!resultSeen,n>=6000,n%90==0 else { return }
+        let raw=Data(bytes:pixels,count:Int(w*h)*4)
+        guard let provider=CGDataProvider(data:raw as CFData),
+              let image=CGImage(width:Int(w),height:Int(h),bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:Int(w)*4,
+                  space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.noneSkipLast.rawValue),
+                  provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else { return }
+        let request=VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection=false
+        try? VNImageRequestHandler(cgImage:image).perform([request])
+        let lines=(request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator:" ").lowercased()
+        if ["race results","race complete","race over","event results","you finished","race summary","race stats"].contains(where:lines.contains) {
+            resultSeen=true
+            capture("race-result-\(n).ppm",pixels,w,h)
+            try? lines.write(to:documents.appendingPathComponent("finish-text.txt"),atomically:true,encoding:.utf8)
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                CFNotificationName("org.nfsrecomp.ps2.test.long-drive" as CFString),nil,nil,true)
+        }
+    }
+    private func capture(_ name:String,_ pixels:UnsafePointer<UInt32>,_ w:UInt32,_ h:UInt32) {
+        var data=Data("P6\n\(w) \(h)\n255\n".utf8)
+        let rgb=UnsafeRawPointer(pixels).assumingMemoryBound(to:UInt8.self)
+        data.reserveCapacity(data.count+Int(w*h)*3)
+        for i in 0..<Int(w*h) { data.append(rgb+4*i,count:3) }
+        try? data.write(to:documents.appendingPathComponent(name),options:.atomic)
+    }
+    func video(_ n:UInt64,_ pixels:UnsafePointer<UInt32>,_ w:UInt32,_ h:UInt32) {
+        guard active else { return }
+        if started==0 { started=ProcessInfo.processInfo.systemUptime }
+        frame=n
+        var pad:UInt16=0,stick:UInt8=128
+        if n>=300 && n<1970 && n%300<10 { pad=n<310 ? 8:0x4000 }
+        if n>=2200 { pad=0x4000 }
+        if 2450..<2480 ~= n { stick=74 }
+        if 2500..<2530 ~= n { stick=185 }
+        if 2550..<2585 ~= n { pad=0x8000 }
+        if n>=2600 {
+            drive_road(&driver,pixels,Int32(w),Int32(h),n)
+            pad=driver.buttons; stick=driver.stick
+        }
+        if scenario=="save" || scenario=="reload" {
+            pad=0;stick=128
+            if scenario=="save" {
+                let schedule:[(UInt64,UInt16)]=[(300,8),(600,0x4000),(900,0x4000),(1100,0x40),(1160,0x40),(1220,0x4000),
+                    (1360,0x40),(1400,0x40),(1440,0x40),(1490,0x4000),(1600,0x4000),(1680,0x80),(1730,0x4000),(2200,0x4000)]
+                for (begin,mask) in schedule where n>=begin && n<begin+8 { pad=mask }
+            }
+            let captures:[UInt64]=scenario=="save" ? [1665,1890,2070,2160,2205]:[150,195,240,285,330,375,420,465]
+            if captures.contains(n) {
+                capture("\(scenario)-\(n).ppm",pixels,w,h)
+            }
+        } else if n>=2200 && n%600==0 {
+            capture("race-\(n).ppm",pixels,w,h)
+        }
+        inspectResult(n,pixels,w,h)
+        hp2_input(pad,stick)
+        if n==2000 {
+            let path=documents.appendingPathComponent("race.s16le")
+            FileManager.default.createFile(atPath:path.path,contents:nil)
+            audio=try? FileHandle(forWritingTo:path);range=2000...2900
+        }
+        if n==2901 {
+            try? audio?.close(); audio=nil
+            let name=CFNotificationName("org.nfsrecomp.ps2.test.race-frame" as CFString)
+            CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),name,nil,nil,true)
+        }
+        if n%30==0 {
+            let elapsed=ProcessInfo.processInfo.systemUptime-started
+            try? String(format:"%llu %.3f\n",n,elapsed).write(to:documents.appendingPathComponent("guest-frames.txt"),atomically:true,encoding:.utf8)
+        }
+    }
+    func sound(_ p:UnsafePointer<Int16>,_ n:Int) {
+        if active,range.contains(frame),let audio { try? audio.write(contentsOf:Data(bytes:p,count:n*4)) }
+    }
+}
+#endif

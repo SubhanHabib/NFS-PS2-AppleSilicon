@@ -56,7 +56,7 @@ python3 tools/build.py "$PRIVATE" --pal
 
 The player outputs are `$PRIVATE/products/NFS-PS2-unsigned.ipa`, `$PRIVATE/products/macosx/NFSPS2.app` and `$PRIVATE/products/iphonesimulator/NFSPS2.app`. For a compact personal library, use `python3 tools/compress_disc.py "$UG" "$PRIVATE/revisions/$IMAGE_SHA256/inventory.json" /private/Underground.cso` with the inventory digest for the same ISO.
 
-Use `event-census --pad "$PAD" --resume "$STATE" --frames "$END"` in place of `race-census` to record an additional career or pursuit branch. The desktop comparison writes its separate event log and screenshots alongside the quick-race results. The next native build includes both sets of observed entry points.
+Use `event-census --pad "$PAD" --resume "$STATE" --frames "$END"` in place of `race-census` to record an additional career or pursuit branch. The desktop comparison writes its separate event log and screenshots alongside the quick-race results. The next native build includes both sets of observed entry points. For Underground 2 use `Tests/ug2-career.pad` on a blank test card. For Challenge Series event 2 in Most Wanted, first save an alias with `Tests/mw-alias-save.pad`, then use that card for `Tests/mw-pursuit.pad`. A restored checkpoint keeps its absolute guest frame numbers.
 
 Use a disposable directory for headless screenshots and card data. The test writes PPM frames there and returns a nonzero exit status on a coverage miss.
 

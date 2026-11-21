@@ -290,7 +290,7 @@ struct LibraryView: View {
                             Button { player.play(disc) } label: {
                                 VStack(alignment:.leading) {
                                     Text("Play \(disc.title)").font(.headline)
-                                    Text(disc.preview == true ? disc.serial+" · Startup preview" : disc.serial).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                    Text(disc.preview == true ? disc.serial+" · Preview" : disc.serial).font(.caption.monospaced()).foregroundStyle(.secondary)
                                 }
                             }.buttonStyle(.bordered).disabled(player.busy)
                             }

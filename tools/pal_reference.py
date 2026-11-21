@@ -44,18 +44,22 @@ def pad_arguments(path):
 
 def record(work, iso, action, frames, pad=None, resume=None):
     _, _, dest = paths(work, iso)
-    learn = action in ('learn','census')
+    driving = action in ('race-census','event-census')
+    census = action == 'census' or driving
+    learn = action == 'learn' or census
     trace = dest/('capture' if learn else 'trace')
-    output = dest/'entry-census' if action == 'census' else trace
+    output = {'census':dest/'entry-census','race-census':dest/'race-ref','event-census':dest/'event-reference'}.get(action,trace)
     output.mkdir(exist_ok=True,parents=True)
-    runner = build_comparison(work,dest) if action == 'census' else dest/'build/ps2run'
-    frames = frames or {'learn':1600,'record':600,'census':3500}[action]
+    runner = build_comparison(work,dest) if census else dest/'build/ps2run'
+    frames = frames or (5000 if driving else {'learn':1600,'record':600,'census':3500}[action])
     for name in ['shots','vu0','vu1','overlays']:
         (trace/name).mkdir(parents=True, exist_ok=True)
     (trace/'entries.txt').touch()
+    shots=(output if driving else trace)/'shots'
+    shots.mkdir(exist_ok=True)
     cmd = [runner,'--disc',iso,'--game-dir',trace,'--pal','--memcard',output/'card.ps2',
            '--frames',str(frames),'--misses',output/'misses.txt',
-           '--frames-dir',trace/'shots','--frame-every','250' if learn else '100']
+           '--frames-dir',shots,'--frame-every','250' if learn else '100']
     if resume: cmd.extend(['--load-state',resume.resolve()])
     if pad: cmd.extend(pad_arguments(pad))
     else:
@@ -65,10 +69,15 @@ def record(work, iso, action, frames, pad=None, resume=None):
     env = dict(os.environ,PS2_IOP_BLOCKS='0',PS2_VU_LIVE='0',PS2_EE_LIVE=str(trace/'ee-live') if learn else '0',
                NFS_TRACE_IOP=str(trace/'iop-pcs.bin'),PS2_DUMP=str(trace/'end.ram'),
                PS2_VU_RECORD=str(trace/'vu1'),PS2_VU0_RECORD=str(trace/'vu0'))
-    if action == 'census':
-        env.update(PS2_EE_LIVE=str(output/'cache'),NFS_CAPTURE_EE=str(output))
-        for key in ('NFS_TRACE_IOP','PS2_DUMP','PS2_VU_RECORD','PS2_VU0_RECORD'):
-            env.pop(key)
+    if census:
+        entries=dest/'entry-census'
+        entries.mkdir(exist_ok=True)
+        env.update(PS2_EE_LIVE=str(entries/'cache'),NFS_CAPTURE_EE=str(entries))
+        if driving:
+            env['PS2_DUMP']=str(output/'end.ram')
+        else:
+            for key in ('NFS_TRACE_IOP','PS2_DUMP','PS2_VU_RECORD','PS2_VU0_RECORD'):
+                env.pop(key)
     log_path=output/('run.log' if learn else 'boot.log')
     with log_path.open('w') as log:
         result=subprocess.run(cmd,cwd=output,env=env,stdout=log,stderr=log)
@@ -83,7 +92,7 @@ if __name__ == '__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('work',type=external)
     p.add_argument('iso',type=Path)
-    p.add_argument('action',choices=['build','record','learn','census'])
+    p.add_argument('action',choices=['build','record','learn','census','race-census','event-census'])
     p.add_argument('--frames',type=int)
     p.add_argument('--pad',type=Path,help='Replay the same four-column input file as the strict Mac runner')
     p.add_argument('--resume',type=Path,help='Load an authentic checkpoint from this disc before replaying input')

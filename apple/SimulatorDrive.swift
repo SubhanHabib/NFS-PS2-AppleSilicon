@@ -99,7 +99,7 @@ final class SimulatorDrive {
         if 2450..<2480 ~= n { stick=74 }
         if 2500..<2530 ~= n { stick=185 }
         if 2550..<2585 ~= n { pad=0x8000 }
-        if n>=2600 {
+        if sequence.isEmpty && n>=2600 {
             drive_road(&driver,pixels,Int32(w),Int32(h),n)
             pad=driver.buttons; stick=driver.stick
         }

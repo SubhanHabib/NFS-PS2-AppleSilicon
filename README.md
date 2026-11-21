@@ -39,6 +39,13 @@ for image in "$UG" "$UG2" "$MW"; do
     python3 tools/pal_reference.py "$PRIVATE" "$image" record
     python3 tools/pal_reference.py "$PRIVATE" "$image" learn --frames 5000
     python3 tools/pal_reference.py "$PRIVATE" "$image" census --frames 3500
+    pad=Tests/pal-quick-race.pad
+    frames=5000
+    if [ "$image" = "$MW" ]; then
+        pad=Tests/mw-quick-sprint.pad
+        frames=6600
+    fi
+    python3 tools/pal_reference.py "$PRIVATE" "$image" race-census --frames "$frames" --pad "$pad"
     python3 tools/pal_native.py "$PRIVATE" "$image"
 done
 for sdk in macosx iphoneos iphonesimulator; do
@@ -48,6 +55,8 @@ python3 tools/build.py "$PRIVATE" --pal
 ```
 
 The player outputs are `$PRIVATE/products/NFS-PS2-unsigned.ipa`, `$PRIVATE/products/macosx/NFSPS2.app` and `$PRIVATE/products/iphonesimulator/NFSPS2.app`. For a compact personal library, use `python3 tools/compress_disc.py "$UG" "$PRIVATE/revisions/$IMAGE_SHA256/inventory.json" /private/Underground.cso` with the inventory digest for the same ISO.
+
+Use `event-census --pad "$PAD" --resume "$STATE" --frames "$END"` in place of `race-census` to record an additional career or pursuit branch. The desktop comparison writes its separate event log and screenshots alongside the quick-race results. The next native build includes both sets of observed entry points.
 
 Use a disposable directory for headless screenshots and card data. The test writes PPM frames there and returns a nonzero exit status on a coverage miss.
 
@@ -61,14 +70,19 @@ python3 tools/sim_drive.py "$PRIVATE" "$SIMULATOR_UDID" "$DISC"
 
 Use a dedicated simulator whose name begins with `NFS PS2 ` for the fresh-install test. The UI test reinstalls the app on that simulator. The separate driving test imports a local test image, supplies reproducible controller events and records frame timing and raw stereo output inside the simulator's Documents. Use `test_sim.py "$PRIVATE" "$SIMULATOR_UDID" --iso "$DISC"` to import the game through the system Files picker, enter a race, and press the onscreen driving controls. Add `--two-discs` to import the diagnostic first, save its steering setting, drive the retail game, and verify both library entries and the diagnostic save after relaunch. No simulator-only driving code is compiled into the device or Mac executable.
 
-To replay a PAL race selection on ARM64 Mac, set `HASH` to its full image fingerprint from the compatibility table, `ISO` to that disc, and `TAG` to `ug`, `ug2` or `mw`. The input sequence starts from an empty memory card. A strict dispatch stop reports its PC or VU hash. The private dump can be passed to `pal_native.py --miss-dir "$CHECK"` to include an observed EE overlay in the next offline build.
+To replay a PAL race selection on ARM64 Mac, set `HASH` to its full image fingerprint from the compatibility table, `ISO` to that disc, and `TAG` to `ug`, `ug2` or `mw`. Use `Tests/mw-quick-sprint.pad` for the Most Wanted Quick Play sprint. Both input files start from an empty memory card. A strict dispatch stop reports its PC or VU hash. With `NFS_CHECK_VU_MISS="$CHECK"`, the desktop checker writes the halted unit’s microcode to `$CHECK/vu0` or `$CHECK/vu1`. Copy that file to the corresponding private capture directory and regenerate the module. The private dump can be passed to `pal_native.py --miss-dir "$CHECK"` to include an observed EE overlay in the next offline build.
 
 ```sh
 CHECK="$PRIVATE/retail/pal/$TAG/replay"
 PAD="$(pwd)/Tests/pal-quick-race.pad"
+FRAMES=5000
+if [ "$TAG" = mw ]; then
+    PAD="$(pwd)/Tests/mw-quick-sprint.pad"
+    FRAMES=6600
+fi
 mkdir -p "$CHECK"
-(cd "$CHECK" && PS2_DUMP="$CHECK/miss.ram" NFS_CHECK_CAPTURE_EVERY=100 \
-    "../strict-macosx/hp2check" "$PRIVATE/revisions/$HASH/boot.elf" "$ISO" "$CHECK/card.ps2" 5000 "$PAD" > run.log 2>&1)
+(cd "$CHECK" && PS2_DUMP="$CHECK/miss.ram" NFS_CHECK_VU_MISS="$CHECK" NFS_CHECK_CAPTURE_EVERY=100 \
+    "../strict-macosx/hp2check" "$PRIVATE/revisions/$HASH/boot.elf" "$ISO" "$CHECK/card.ps2" "$FRAMES" "$PAD" > run.log 2>&1)
 ```
 
 To verify the MetalFX pass on supported Mac hardware, save a strict Hot Pursuit 2 race state using the checkpoint controls below. Render a consecutive sequence with `NFS_CHECK_LOAD="$STATE"`, `NFS_CHECK_TEMPORAL=1` and `NFS_CHECK_CAPTURE_EVERY=1` from `$CHECK/frames`, redirecting standard error to `$CHECK/frame.log`. The frame limit is the absolute guest frame number, including the restored state. Compile the same shader and Swift scaler as the player.
@@ -107,7 +121,7 @@ python3 tools/build.py "$PRIVATE" --pal
 python3 tools/package.py "$PRIVATE" /absolute/path/to/private-delivery
 ```
 
-The package manifest lists every IPA member, native revision, package and imported-image size, and SHA-256. Use `tools/test_sim.py "$PRIVATE" "$SIMULATOR_UDID" --iso "$DISC"` for the retail Files test. Pass `--iso "$DISC" --pal "$UG_CSO" "$UG2_CSO" "$MW_CSO"` to test all four retail imports and launches in one library, including cold relaunch. The optional `--case save` and `--case reload` paths in the simulator driver exercise the in-game memory-card screens with a dedicated test library.
+The package manifest lists every IPA member, native revision, package and imported-image size, and SHA-256. Use `tools/test_sim.py "$PRIVATE" "$SIMULATOR_UDID" --iso "$DISC"` for the retail Files test. Pass `--iso "$DISC" --pal "$UG_CSO" "$UG2_CSO" "$MW_CSO"` to test all four retail imports and launches in one library, including cold relaunch. Use `test_sim.py "$PRIVATE" "$SIMULATOR_UDID" --installed` to test all four titles after an in-place simulator update. The optional `--case save` and `--case reload` paths in the simulator driver exercise the in-game memory-card screens with a dedicated test library.
 
 ### Linux comparison from the same Mac
 

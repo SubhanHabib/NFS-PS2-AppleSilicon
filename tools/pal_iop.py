@@ -17,14 +17,20 @@ def executable_sections(bundle):
             raise ValueError('Invalid embedded IRX section table')
         name = None
         ranges = []
-        for number in range(count):
-            _,kind,flags,address,offset,size,*_ = struct.unpack_from('<10I',elf,shoff+number*shsize)
+        headers=[struct.unpack_from('<10I',elf,shoff+number*shsize) for number in range(count)]
+        relocations={}
+        for _,kind,_,_,offset,size,_,target,_,stride in headers:
+            if kind==9:
+                if stride!=8 or size%8 or offset+size>len(elf):
+                    raise ValueError('Invalid IRX relocation table')
+                relocations[target]={address for address,_ in struct.iter_unpack('<II',elf[offset:offset+size])}
+        for number,(_,kind,flags,address,offset,size,*_) in enumerate(headers):
             if kind==0x70000080 and size>26:
                 if offset+size>len(elf): raise ValueError('Invalid IRX module name')
                 name=bytes(elf[offset+26:offset+size]).split(b'\0')[0].decode('ascii')
             if kind==1 and flags&4:
                 if size%4 or offset+size>len(elf): raise ValueError('Invalid IRX text section')
-                ranges.append((address,bytes(elf[offset:offset+size])))
+                ranges.append((address,bytes(elf[offset:offset+size]),relocations.get(number,set())))
         if name and ranges: yield name,ranges
 
 
@@ -50,12 +56,13 @@ def record(iso,inventory,capture):
                 if name not in bases or name in seen: continue
                 pending=bytearray()
                 equal=total=0
-                for address,original in sections:
+                for address,original,relocated in sections:
                     pc=bases[name]+address
                     if pc+len(original)>len(ram): raise ValueError('IRX text outside captured RAM')
                     for off in range(0,len(original),4):
                         word=ram[pc+off:pc+off+4]
-                        equal+=word==original[off:off+4];total+=1
+                        if address+off not in relocated:
+                            equal+=word==original[off:off+4];total+=1
                         pending.extend(struct.pack('<I',pc+off)+word)
                 # Relocated pointers and resolved library veneers can differ. A
                 # matching majority identifies the resident revision of the code.

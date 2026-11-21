@@ -56,7 +56,7 @@ def prepare(work, boot, dest, serial, misses=()):
             if not target.exists():
                 shutil.copy2(image,target)
             roots.add(line)
-    for log in (capture/'run.log',dest/'drive-ref/run.log',census/'run.log'):
+    for log in (capture/'run.log',dest/'drive-ref/run.log',dest/'race-ref/run.log',dest/'event-reference/run.log',census/'run.log'):
         if log.exists():
             roots.update(re.findall(r"no translated code at 0x([0-9a-fA-F]+) \(the program's own code", log.read_text()))
     for dump in [dest/'trace/end.ram',capture/'end.ram',*sorted((dest/'strict-run').glob('miss*.ram'))]:

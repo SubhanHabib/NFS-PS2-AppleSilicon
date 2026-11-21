@@ -1,11 +1,13 @@
 #include "Bridge.h"
 #include "ps2/system.hpp"
 #include "ps2/state_request.hpp"
+#include "hw.hpp"
 #include "../Tests/Drive.h"
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <filesystem>
 #include <iterator>
 #include <vector>
 struct PadEvent { uint64_t begin,end; unsigned buttons,axis; };
@@ -72,6 +74,20 @@ int main(int argc,char **argv) {
     const char *serial=getenv("NFS_CHECK_SERIAL");
     int code=serial ? hp2_play_reader(elf.data(),elf.size(),argv[2],argv[3],frameLimit,video,nullptr,reason,sizeof reason,0,nullptr,nullptr,serial)
                     : hp2_play(elf.data(),elf.size(),argv[2],argv[3],frameLimit,video,nullptr,reason,sizeof reason);
+    if (const char *directory=std::getenv("NFS_CHECK_VU_MISS"); directory && code) {
+        unsigned unit,address;
+        unsigned long long hash;
+        if (std::sscanf(reason,"VU%u native dispatch missed 0x%x, hash %llx",&unit,&address,&hash)==3 && unit<=1) {
+            const auto path=std::filesystem::path(directory)/(unit?"vu1":"vu0");
+            std::filesystem::create_directories(path);
+            char name[40];
+            std::snprintf(name,sizeof(name),"%016llX_%04X.bin",hash,address);
+            std::ofstream output(path/name,std::ios::binary);
+            output.write(reinterpret_cast<const char *>(unit?ps2::g_vu1_code:ps2::g_vu0_code),
+                         unit?sizeof(ps2::g_vu1_code):sizeof(ps2::g_vu0_code));
+            if (!output) { std::fprintf(stderr,"Failed to record missing VU program\n"); return 2; }
+        }
+    }
     fprintf(stderr,"strict PS2 result %d: %s\n",code,reason);
     return code;
 }

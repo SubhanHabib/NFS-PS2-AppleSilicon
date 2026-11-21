@@ -28,21 +28,6 @@ def make_icon(path, original):
         run('iconutil','-c','icns','-o',path,icons)
 
 
-def prepare_touch_pad(project):
-    # Use the exact private controller implementation linked by the PS3 app.
-    fork=Path(os.environ.get('INFAMOUS_FORK',ROOT.parent.parent/'inFAMOUSreborn'))
-    commit='7da6c1e3250b724b2f57b4a4ca712ee6694d5c46'
-    source=subprocess.check_output(['git','-C',fork,'show',commit+':infamous-recomp/ios/touch_pad.mm'])
-    if hashlib.sha256(source).hexdigest()!='7cdcc0cf4bb1bb78b245b29b7c326fa641f0acdfe52e844d0a62456f19a76d9a':
-        raise ValueError('Unexpected PS3 touch controller revision')
-    path=project/'controller'
-    path.mkdir(exist_ok=True)
-    header=path/'touch_pad.mm'
-    if not header.exists() or header.read_bytes()!=source:
-        header.write_bytes(source)
-    return str(path)
-
-
 def spec(work, baseline, hp2=False, sdk=None, modules=()):
     fixture = work/'fixture'
     include = work/'upstream/native/runtime/include'
@@ -73,7 +58,7 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
             entries.append(dict(id='hp2-us-v100',title='Hot Pursuit 2 (USA)',serial='SLUS_203.62',
                 bootSHA256=inventory['bootSHA256'],required={p['path']:p['sha256'] for p in inventory['discPrograms']}))
         catalog.write_text(json.dumps(entries,indent=2))
-    common = [source(ROOT/'apple',excludes=['Assets.xcassets','MobilePad.mm']), source(ROOT/'core/Disc.swift'), source(ROOT/'core/Catalog.swift'),source(ROOT/'core/Folder.swift'),
+    common = [source(ROOT/'apple',excludes=['Assets.xcassets']), source(ROOT/'core/Disc.swift'), source(ROOT/'core/Catalog.swift'),source(ROOT/'core/Folder.swift'),
               source(ROOT/'Notices'),source(catalog,buildPhase='resources')]
     if baseline:
         common += [source(project/'empty.cpp')]
@@ -90,7 +75,6 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
                     ENABLE_DEBUG_DYLIB='NO',SWIFT_EMIT_LOC_STRINGS='NO')
     if hp2:
         settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS']='$(inherited) HP2_NATIVE'
-        settings['HEADER_SEARCH_PATHS'].append(str(project/'controller') if sdk=='macosx' else prepare_touch_pad(project))
         archives=[work/'retail'/(('combined-' if modules else 'strict-')+platform)/'libhp2native.a'
                   for platform in ['macosx','iphonesimulator','iphoneos']]
         if modules and len(modules)<3:
@@ -118,6 +102,7 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
             info.update(UILaunchScreen={},UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,
                         UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait','UIInterfaceOrientationPortraitUpsideDown','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'])
         resources = []
+        dependencies = [dict(framework=str(framework), embed=False)] if hp2 else []
         if platform == 'macOS':
             icns = project/'TwinRings.icns'
             make_icon(icns,icon)
@@ -125,9 +110,10 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
             info['CFBundleIconFile'] = 'TwinRings'
         else:
             resources.append(source(assets))
-            if hp2: resources.append(source(ROOT/'apple/MobilePad.mm'))
+            if hp2:
+                dependencies.extend(dict(package='RecompGamepad', product=p) for p in ['RecompGamepadUI','RecompGamepadCore'])
         targets[name] = dict(type='application',platform=platform,sources=common+resources,
-                             dependencies=[dict(framework=str(framework),embed=False)] if hp2 else [],
+                             dependencies=dependencies,
                              info=dict(path=f'{name}.plist',properties=info),settings=dict(base=dict(settings,
                              TARGETED_DEVICE_FAMILY='1,2',SUPPORTS_MACCATALYST='NO')))
     targets['PickerTests'] = dict(type='bundle.ui-testing',platform='iOS',sources=[source(ROOT/'Tests/PickerTests.swift')],
@@ -137,6 +123,8 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
     schemes['Mobile']['test'] = dict(targets=['PickerTests'])
     config = dict(name='NFSPS2',options=dict(deploymentTarget=dict(iOS='16.0',macOS='13.0'),createIntermediateGroups=False),
                   targets=targets,schemes=schemes)
+    if hp2:
+        config['packages'] = {'RecompGamepad': {'path': str(ROOT.parent/'RecompGamepad')}}
     path = project/'project.json'
     path.write_text(json.dumps(config,indent=2))
     run('xcodegen','generate','--spec',path,'--project',project)

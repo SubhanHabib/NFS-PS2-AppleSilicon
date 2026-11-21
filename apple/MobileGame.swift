@@ -1,6 +1,8 @@
 #if os(iOS) && HP2_NATIVE
 import GameController
 import SwiftUI
+import RecompGamepadUI
+import RecompGamepadCore
 import UIKit
 
 final class GameOrientation: NSObject, UIApplicationDelegate {
@@ -17,17 +19,6 @@ final class GameOrientation: NSObject, UIApplicationDelegate {
             }
         }
     }
-}
-
-private struct MobileTouchPad: UIViewRepresentable {
-    let hidden: Bool
-    let menu: () -> Void
-
-    func makeUIView(context: Context) -> UIView { nfs_make_touch_pad(menu) }
-    func updateUIView(_ pad: UIView, context: Context) {
-        if pad.isHidden != hidden { pad.isHidden = hidden }
-    }
-    static func dismantleUIView(_ view: UIView, coordinator: ()) { view.isHidden = true }
 }
 
 @MainActor
@@ -83,21 +74,30 @@ struct MobileGame: View {
     @Environment(\.scenePhase) private var phase
     @StateObject private var hardware = HardwarePad()
     @State private var menu = false
-    private var hideTouchControls: Bool {
+    private func hideTouchControls(separate: Bool) -> Bool {
         switch ProcessInfo.processInfo.environment["TOUCH_PAD"] {
         case "0": return true
         case "1": return false
-        default: return hardware.connected
+        default: return !separate && hardware.connected
         }
     }
+
     private func connect() { hardware.attach { menu = true } }
 
     var body: some View {
         ZStack {
-            Color.black
-            DiscScreen { player.message = $0 }
-                .aspectRatio(4/3,contentMode:.fit)
-            MobileTouchPad(hidden: hideTouchControls || menu || phase != .active) { menu = true }
+            GameControllerSurface {
+                DiscScreen { player.message = $0 }
+                    .aspectRatio(4/3, contentMode: .fit)
+            } controls: { separate in
+                TouchController(separatePanel: separate,
+                                inactive: hideTouchControls(separate: separate) || menu || phase != .active,
+                                labels: ["Triangle": "Back △", "Circle": "Help ○", "Cross": "Gas ×", "Square": "Brake □"],
+                                onInput: { buttons, lx, ly, rx, ry in
+                    hp2_touch_input(RGPPlayStationButtons(buttons), RGPPlayStationAxis(lx), RGPPlayStationAxis(ly),
+                                    RGPPlayStationAxis(rx), RGPPlayStationAxis(ry))
+                }) { menu = true }
+            }
             if player.stats == "Session ended" {
                 VStack {
                     Text(player.message)
@@ -109,7 +109,7 @@ struct MobileGame: View {
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onAppear {
-            GameOrientation.set(.landscape)
+            if UIDevice.current.userInterfaceIdiom == .pad { GameOrientation.set(.landscape) }
             connect()
         }
         .onDisappear {

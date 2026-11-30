@@ -1,0 +1,399 @@
+--- a/GSDeviceMTL.mm
++++ b/GSDeviceMTL.mm
+@@ -16,7 +16,7 @@
+ #include "imgui.h"
+ 
+ #ifdef __APPLE__
+-#include "GSMTLSharedHeader.h"
++#include "GS/Renderers/Metal/GSMTLSharedHeader.h"
+ 
+ static constexpr simd::float2 ToSimd(const GSVector2& vec)
+ {
+@@ -31,8 +31,13 @@
+ std::vector<GSAdapterInfo> GetMetalAdapterList()
+ { @autoreleasepool {
+ 	std::vector<GSAdapterInfo> list;
++#if TARGET_OS_OSX
+ 	auto devs = MRCTransfer(MTLCopyAllDevices());
+ 	for (id<MTLDevice> dev in devs.Get())
++#else
++	auto one = MRCTransfer(MTLCreateSystemDefaultDevice());
++	for (id<MTLDevice> dev in @[one.Get()])
++#endif
+ 	{
+ 		GSAdapterInfo ai;
+ 		ai.name = [[dev name] UTF8String];
+@@ -863,20 +868,24 @@
+ void GSDeviceMTL::AttachSurfaceOnMainThread()
+ {
+ 	pxAssert([NSThread isMainThread]);
++#if TARGET_OS_OSX
+ 	m_layer = MRCRetain([CAMetalLayer layer]);
+ 	[m_layer setDrawableSize:CGSizeMake(m_window_info.surface_width, m_window_info.surface_height)];
+ 	[m_layer setDevice:m_dev.dev];
+ 	m_view = MRCRetain((__bridge NSView*)m_window_info.window_handle);
+ 	[m_view setWantsLayer:YES];
+ 	[m_view setLayer:m_layer];
++#endif
+ }
+ 
+ void GSDeviceMTL::DetachSurfaceOnMainThread()
+ {
+ 	pxAssert([NSThread isMainThread]);
++#if TARGET_OS_OSX
+ 	[m_view setLayer:nullptr];
+ 	[m_view setWantsLayer:NO];
+ 	m_view = nullptr;
++#endif
+ 	m_layer = nullptr;
+ }
+ 
+@@ -986,12 +995,14 @@
+ 		return false;
+ 
+ 	NSString* ns_adapter_name = [NSString stringWithUTF8String:GSConfig.Adapter.c_str()];
++#if TARGET_OS_OSX
+ 	auto devs = MRCTransfer(MTLCopyAllDevices());
+ 	for (id<MTLDevice> dev in devs.Get())
+ 	{
+ 		if ([[dev name] isEqualToString:ns_adapter_name])
+ 			m_dev = GSMTLDevice(MRCRetain(dev));
+ 	}
++#endif
+ 	if (!m_dev.dev)
+ 	{
+ 		if (GSConfig.Adapter == GetDefaultAdapter())
+@@ -1035,26 +1046,41 @@
+ 		if (!AcquireWindow(true))
+ 			return false;
+ 
+-		OnMainThread([this]
++		// pcsx2gs: no window (Surfaceless). The picture is read back by the host, so no layer is made
++		// and nothing waits on the main thread.
++		if (m_window_info.type != WindowInfo::Type::Surfaceless)
+ 		{
+-			AttachSurfaceOnMainThread();
+-		});
++			OnMainThread([this]
++			{
++				AttachSurfaceOnMainThread();
++			});
++		}
+ 
+ 		// Metal does not support mailbox.
+ 		m_vsync_mode = (m_vsync_mode == GSVSyncMode::Mailbox) ? GSVSyncMode::FIFO : m_vsync_mode;
++#if TARGET_OS_OSX
+ 		[m_layer setDisplaySyncEnabled:m_vsync_mode == GSVSyncMode::FIFO];
++#endif
+ 	}
+ 	else
+ 	{
+ 		return false;
+ 	}
+ 
+-	MTLPixelFormat layer_px_fmt = [m_layer pixelFormat];
++	MTLPixelFormat layer_px_fmt = m_layer ? [m_layer pixelFormat] : MTLPixelFormatBGRA8Unorm;
+ 
+ 	m_features.broken_point_sampler = false;
+ 	m_features.vs_expand = !GSConfig.DisableVertexShaderExpand;
+ 	m_features.primitive_id = m_dev.features.primid;
++	// pcsx2gs: iOS GPUs have no render-target barrier inside a pass, so PCSX2 takes its copy fallback there
++	// (framebuffer fetch covers most feedback). PCSX2GS_BARRIER=0/1 overrides, to test the iOS path on a Mac.
++#if TARGET_OS_OSX
+ 	m_features.texture_barrier = true;
++#else
++	m_features.texture_barrier = false;
++#endif
++	if (const char* e = getenv("PCSX2GS_BARRIER"))
++		m_features.texture_barrier = e[0] == '1';
+ 	m_features.multidraw_fb_copy = false;
+ 	m_features.provoking_vertex_last = false;
+ 	m_features.point_expand = true;
+@@ -1451,7 +1477,8 @@
+ 		s_capture_next = true;
+ 	if (frame_skip || m_window_info.type == WindowInfo::Type::Surfaceless || !g_gs_device)
+ 	{
+-		ImGui::EndFrame();
++		if (ImGui::GetCurrentContext())
++			ImGui::EndFrame();
+ 		return PresentResult::FrameSkipped;
+ 	}
+ 	id<MTLCommandBuffer> buf = GetRenderCmdBuf();
+@@ -1506,8 +1533,10 @@
+ 				{
+ 					[[MTLCaptureManager sharedCaptureManager] stopCapture];
+ 					Console.WriteLn("Metal Trace Capture to /tmp/PCSX2MTLCapture.gputrace finished");
++#if TARGET_OS_OSX
+ 					[[NSWorkspace sharedWorkspace] selectFile:path
+ 					                 inFileViewerRootedAtPath:@"/tmp/"];
++#endif
+ 				}
+ 			}
+ 			else if (s_capture_next)
+@@ -1551,7 +1580,9 @@
+ 		return;
+ 
+ 	m_vsync_mode = (mode == GSVSyncMode::Mailbox) ? GSVSyncMode::FIFO : mode;
++#if TARGET_OS_OSX
+ 	[m_layer setDisplaySyncEnabled:m_vsync_mode == GSVSyncMode::FIFO];
++#endif
+ }
+ 
+ bool GSDeviceMTL::SetGPUTimingEnabled(bool enabled)
+@@ -1983,15 +2014,21 @@
+ 		[m_current_render.encoder setRenderPipelineState:idx->second];
+ 		return;
+ 	}
+-
+-	bool primid_tracking_init = pssel.date == 1 || pssel.date == 2;
++	{
++		// pcsx2gs: made ahead by Glue.mm?
++		std::lock_guard<std::mutex> lock(m_ahead_mutex);
++		if (auto made = m_ahead.find(fullsel); made != m_ahead.end())
++		{
++			[m_current_render.encoder setRenderPipelineState:made->second];
++			m_hw_pipeline.insert(std::make_pair(fullsel, std::move(made->second)));
++			m_ahead.erase(made);
++			++m_ahead_used;
++			return;
++		}
++	}
++	const auto build_from = std::chrono::steady_clock::now();
+ 
+-	VSSelector vssel_mtl;
+-	vssel_mtl.fst = vssel.fst;
+-	vssel_mtl.iip = vssel.iip;
+-	vssel_mtl.point_size = vssel.point_size;
+-	vssel_mtl.expand = vssel.expand;
+-	id<MTLFunction> vs = m_hw_vs[vssel_mtl.key];
++	id<MTLFunction> vs = m_hw_vs[MTLVSKey(vssel)];
+ 
+ 	id<MTLFunction> ps;
+ 	auto idx2 = m_hw_ps.find(pssel);
+@@ -2001,74 +2038,125 @@
+ 	}
+ 	else
+ 	{
+-		setFnConstantB(m_fn_constants, pssel.fst,                   GSMTLConstantIndex_FST);
+-		setFnConstantB(m_fn_constants, pssel.iip,                   GSMTLConstantIndex_IIP);
+-		setFnConstantI(m_fn_constants, pssel.aem_fmt,               GSMTLConstantIndex_PS_AEM_FMT);
+-		setFnConstantI(m_fn_constants, pssel.pal_fmt,               GSMTLConstantIndex_PS_PAL_FMT);
+-		setFnConstantI(m_fn_constants, pssel.dst_fmt,               GSMTLConstantIndex_PS_DST_FMT);
+-		setFnConstantI(m_fn_constants, pssel.depth_fmt,             GSMTLConstantIndex_PS_DEPTH_FMT);
+-		setFnConstantB(m_fn_constants, pssel.aem,                   GSMTLConstantIndex_PS_AEM);
+-		setFnConstantB(m_fn_constants, pssel.fba,                   GSMTLConstantIndex_PS_FBA);
+-		setFnConstantB(m_fn_constants, pssel.fog,                   GSMTLConstantIndex_PS_FOG);
+-		setFnConstantI(m_fn_constants, pssel.date,                  GSMTLConstantIndex_PS_DATE);
+-		setFnConstantI(m_fn_constants, pssel.atst,                  GSMTLConstantIndex_PS_ATST);
+-		setFnConstantI(m_fn_constants, pssel.afail,                 GSMTLConstantIndex_PS_AFAIL);
+-		setFnConstantI(m_fn_constants, pssel.ztst,                  GSMTLConstantIndex_PS_ZTST);
+-		setFnConstantI(m_fn_constants, pssel.tfx,                   GSMTLConstantIndex_PS_TFX);
+-		setFnConstantB(m_fn_constants, pssel.tcc,                   GSMTLConstantIndex_PS_TCC);
+-		setFnConstantI(m_fn_constants, pssel.wms,                   GSMTLConstantIndex_PS_WMS);
+-		setFnConstantI(m_fn_constants, pssel.wmt,                   GSMTLConstantIndex_PS_WMT);
+-		setFnConstantB(m_fn_constants, pssel.adjs,                  GSMTLConstantIndex_PS_ADJS);
+-		setFnConstantB(m_fn_constants, pssel.adjt,                  GSMTLConstantIndex_PS_ADJT);
+-		setFnConstantB(m_fn_constants, pssel.ltf,                   GSMTLConstantIndex_PS_LTF);
+-		setFnConstantB(m_fn_constants, pssel.shuffle,               GSMTLConstantIndex_PS_SHUFFLE);
+-		setFnConstantB(m_fn_constants, pssel.shuffle_same,          GSMTLConstantIndex_PS_SHUFFLE_SAME);
+-		setFnConstantI(m_fn_constants, pssel.process_ba,            GSMTLConstantIndex_PS_PROCESS_BA);
+-		setFnConstantI(m_fn_constants, pssel.process_rg,            GSMTLConstantIndex_PS_PROCESS_RG);
+-		setFnConstantB(m_fn_constants, pssel.shuffle_across,        GSMTLConstantIndex_PS_SHUFFLE_ACROSS);
+-		setFnConstantB(m_fn_constants, pssel.real16src,             GSMTLConstantIndex_PS_READ16_SRC);
+-		setFnConstantB(m_fn_constants, pssel.write_rg,              GSMTLConstantIndex_PS_WRITE_RG);
+-		setFnConstantB(m_fn_constants, pssel.fbmask,                GSMTLConstantIndex_PS_FBMASK);
+-		setFnConstantI(m_fn_constants, pssel.blend_a,               GSMTLConstantIndex_PS_BLEND_A);
+-		setFnConstantI(m_fn_constants, pssel.blend_b,               GSMTLConstantIndex_PS_BLEND_B);
+-		setFnConstantI(m_fn_constants, pssel.blend_c,               GSMTLConstantIndex_PS_BLEND_C);
+-		setFnConstantI(m_fn_constants, pssel.blend_d,               GSMTLConstantIndex_PS_BLEND_D);
+-		setFnConstantI(m_fn_constants, pssel.blend_hw,              GSMTLConstantIndex_PS_BLEND_HW);
+-		setFnConstantB(m_fn_constants, pssel.a_masked,              GSMTLConstantIndex_PS_A_MASKED);
+-		setFnConstantB(m_fn_constants, pssel.colclip_hw,            GSMTLConstantIndex_PS_COLCLIP_HW);
+-		setFnConstantB(m_fn_constants, pssel.rta_correction,        GSMTLConstantIndex_PS_RTA_CORRECTION);
+-		setFnConstantB(m_fn_constants, pssel.rta_source_correction, GSMTLConstantIndex_PS_RTA_SRC_CORRECTION);
+-		setFnConstantB(m_fn_constants, pssel.colclip,               GSMTLConstantIndex_PS_COLCLIP);
+-		setFnConstantI(m_fn_constants, pssel.blend_mix,             GSMTLConstantIndex_PS_BLEND_MIX);
+-		setFnConstantB(m_fn_constants, pssel.round_inv,             GSMTLConstantIndex_PS_ROUND_INV);
+-		setFnConstantB(m_fn_constants, pssel.fixed_one_a,           GSMTLConstantIndex_PS_FIXED_ONE_A);
+-		setFnConstantB(m_fn_constants, pssel.pabe,                  GSMTLConstantIndex_PS_PABE);
+-		setFnConstantB(m_fn_constants, pssel.no_color,              GSMTLConstantIndex_PS_NO_COLOR);
+-		setFnConstantB(m_fn_constants, pssel.no_color1,             GSMTLConstantIndex_PS_NO_COLOR1);
+-		setFnConstantI(m_fn_constants, pssel.channel,               GSMTLConstantIndex_PS_CHANNEL);
+-		setFnConstantI(m_fn_constants, pssel.dither,                GSMTLConstantIndex_PS_DITHER);
+-		setFnConstantI(m_fn_constants, pssel.dither_adjust,         GSMTLConstantIndex_PS_DITHER_ADJUST);
+-		setFnConstantB(m_fn_constants, pssel.zclamp,                GSMTLConstantIndex_PS_ZCLAMP);
+-		setFnConstantB(m_fn_constants, pssel.zfloor,                GSMTLConstantIndex_PS_ZFLOOR);
+-		setFnConstantB(m_fn_constants, pssel.tcoffsethack,          GSMTLConstantIndex_PS_TCOFFSETHACK);
+-		setFnConstantB(m_fn_constants, pssel.urban_chaos_hle,       GSMTLConstantIndex_PS_URBAN_CHAOS_HLE);
+-		setFnConstantB(m_fn_constants, pssel.tales_of_abyss_hle,    GSMTLConstantIndex_PS_TALES_OF_ABYSS_HLE);
+-		setFnConstantB(m_fn_constants, pssel.tex_is_fb,             GSMTLConstantIndex_PS_TEX_IS_FB);
+-		setFnConstantB(m_fn_constants, pssel.automatic_lod,         GSMTLConstantIndex_PS_AUTOMATIC_LOD);
+-		setFnConstantB(m_fn_constants, pssel.manual_lod,            GSMTLConstantIndex_PS_MANUAL_LOD);
+-		setFnConstantB(m_fn_constants, pssel.region_rect,           GSMTLConstantIndex_PS_REGION_RECT);
+-		setFnConstantI(m_fn_constants, pssel.scanmsk,               GSMTLConstantIndex_PS_SCANMSK);
+-		setFnConstantI(m_fn_constants, pssel.aa1,                   GSMTLConstantIndex_PS_AA1);
+-		setFnConstantB(m_fn_constants, pssel.abe,                   GSMTLConstantIndex_PS_ABE);
+-		setFnConstantI(m_fn_constants, pssel.sw_aniso,              GSMTLConstantIndex_PS_SW_ANISO);
+-		setFnConstantB(m_fn_constants, pssel.rov_color,             GSMTLConstantIndex_PS_ROV_COLOR);
+-		setFnConstantI(m_fn_constants, pssel.rov_depth,             GSMTLConstantIndex_PS_ROV_DEPTH);
++		SetPSConstants(m_fn_constants, pssel);
+ 		bool eft = pssel.HasColorROV() && !pssel.HasDepthROV() && !pssel.HasDepthOutput();
+ 		auto newps = LoadShader(eft ? @"ps_main_rov_eft" : @"ps_main");
+ 		ps = newps;
+ 		m_hw_ps.insert(std::make_pair(pssel, std::move(newps)));
+ 	}
+ 
++	// pcsx2gs: the descriptor comes from the key alone (HWPipelineDesc), the same code Glue.mm uses ahead of time. The old
++	// test used the draw's blend state and colour mask; the key's copies must give the same answer (counted if not).
++	const bool primid_tracking_init = pssel.date == 1 || pssel.date == 2;
++	const PipelineSelectorExtrasMTL& key = fullsel.extras;
++	const bool key_effective = key.blend_enable && (((key.writemask & (MTLColorWriteMaskRed | MTLColorWriteMaskGreen | MTLColorWriteMaskBlue)) &&
++		(key.src_factor != GSDevice::CONST_ONE || key.dst_factor != GSDevice::CONST_ZERO)) ||
++		((key.writemask & MTLColorWriteMaskAlpha) && (key.src_factor_alpha != GSDevice::CONST_ONE || key.dst_factor_alpha != GSDevice::CONST_ZERO)));
++	if (!primid_tracking_init && key_effective != blend.IsEffective(cms))
++		++m_key_mismatch;
++	MRCOwned<MTLRenderPipelineDescriptor*> pdesc = HWPipelineDesc(fullsel);
++	auto pipeline = MakePipeline(pdesc, vs, ps, HWPipelineName(fullsel));
++
++	[m_current_render.encoder setRenderPipelineState:pipeline];
++	m_hw_pipeline.insert(std::make_pair(fullsel, std::move(pipeline)));
++	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - build_from).count();
++	++m_drawn_builds;
++	m_drawn_build_ms += ms;
++	m_drawn_build_most_ms = std::max(m_drawn_build_most_ms, ms);
++	m_drawn_keys.push_back(fullsel);
++}
++
++void GSDeviceMTL::SetPSConstants(MTLFunctionConstantValues* fn, PSSelector pssel)
++{
++	setFnConstantB(fn, pssel.fst,                   GSMTLConstantIndex_FST);
++	setFnConstantB(fn, pssel.iip,                   GSMTLConstantIndex_IIP);
++	setFnConstantI(fn, pssel.aem_fmt,               GSMTLConstantIndex_PS_AEM_FMT);
++	setFnConstantI(fn, pssel.pal_fmt,               GSMTLConstantIndex_PS_PAL_FMT);
++	setFnConstantI(fn, pssel.dst_fmt,               GSMTLConstantIndex_PS_DST_FMT);
++	setFnConstantI(fn, pssel.depth_fmt,             GSMTLConstantIndex_PS_DEPTH_FMT);
++	setFnConstantB(fn, pssel.aem,                   GSMTLConstantIndex_PS_AEM);
++	setFnConstantB(fn, pssel.fba,                   GSMTLConstantIndex_PS_FBA);
++	setFnConstantB(fn, pssel.fog,                   GSMTLConstantIndex_PS_FOG);
++	setFnConstantI(fn, pssel.date,                  GSMTLConstantIndex_PS_DATE);
++	setFnConstantI(fn, pssel.atst,                  GSMTLConstantIndex_PS_ATST);
++	setFnConstantI(fn, pssel.afail,                 GSMTLConstantIndex_PS_AFAIL);
++	setFnConstantI(fn, pssel.ztst,                  GSMTLConstantIndex_PS_ZTST);
++	setFnConstantI(fn, pssel.tfx,                   GSMTLConstantIndex_PS_TFX);
++	setFnConstantB(fn, pssel.tcc,                   GSMTLConstantIndex_PS_TCC);
++	setFnConstantI(fn, pssel.wms,                   GSMTLConstantIndex_PS_WMS);
++	setFnConstantI(fn, pssel.wmt,                   GSMTLConstantIndex_PS_WMT);
++	setFnConstantB(fn, pssel.adjs,                  GSMTLConstantIndex_PS_ADJS);
++	setFnConstantB(fn, pssel.adjt,                  GSMTLConstantIndex_PS_ADJT);
++	setFnConstantB(fn, pssel.ltf,                   GSMTLConstantIndex_PS_LTF);
++	setFnConstantB(fn, pssel.shuffle,               GSMTLConstantIndex_PS_SHUFFLE);
++	setFnConstantB(fn, pssel.shuffle_same,          GSMTLConstantIndex_PS_SHUFFLE_SAME);
++	setFnConstantI(fn, pssel.process_ba,            GSMTLConstantIndex_PS_PROCESS_BA);
++	setFnConstantI(fn, pssel.process_rg,            GSMTLConstantIndex_PS_PROCESS_RG);
++	setFnConstantB(fn, pssel.shuffle_across,        GSMTLConstantIndex_PS_SHUFFLE_ACROSS);
++	setFnConstantB(fn, pssel.real16src,             GSMTLConstantIndex_PS_READ16_SRC);
++	setFnConstantB(fn, pssel.write_rg,              GSMTLConstantIndex_PS_WRITE_RG);
++	setFnConstantB(fn, pssel.fbmask,                GSMTLConstantIndex_PS_FBMASK);
++	setFnConstantI(fn, pssel.blend_a,               GSMTLConstantIndex_PS_BLEND_A);
++	setFnConstantI(fn, pssel.blend_b,               GSMTLConstantIndex_PS_BLEND_B);
++	setFnConstantI(fn, pssel.blend_c,               GSMTLConstantIndex_PS_BLEND_C);
++	setFnConstantI(fn, pssel.blend_d,               GSMTLConstantIndex_PS_BLEND_D);
++	setFnConstantI(fn, pssel.blend_hw,              GSMTLConstantIndex_PS_BLEND_HW);
++	setFnConstantB(fn, pssel.a_masked,              GSMTLConstantIndex_PS_A_MASKED);
++	setFnConstantB(fn, pssel.colclip_hw,            GSMTLConstantIndex_PS_COLCLIP_HW);
++	setFnConstantB(fn, pssel.rta_correction,        GSMTLConstantIndex_PS_RTA_CORRECTION);
++	setFnConstantB(fn, pssel.rta_source_correction, GSMTLConstantIndex_PS_RTA_SRC_CORRECTION);
++	setFnConstantB(fn, pssel.colclip,               GSMTLConstantIndex_PS_COLCLIP);
++	setFnConstantI(fn, pssel.blend_mix,             GSMTLConstantIndex_PS_BLEND_MIX);
++	setFnConstantB(fn, pssel.round_inv,             GSMTLConstantIndex_PS_ROUND_INV);
++	setFnConstantB(fn, pssel.fixed_one_a,           GSMTLConstantIndex_PS_FIXED_ONE_A);
++	setFnConstantB(fn, pssel.pabe,                  GSMTLConstantIndex_PS_PABE);
++	setFnConstantB(fn, pssel.no_color,              GSMTLConstantIndex_PS_NO_COLOR);
++	setFnConstantB(fn, pssel.no_color1,             GSMTLConstantIndex_PS_NO_COLOR1);
++	setFnConstantI(fn, pssel.channel,               GSMTLConstantIndex_PS_CHANNEL);
++	setFnConstantI(fn, pssel.dither,                GSMTLConstantIndex_PS_DITHER);
++	setFnConstantI(fn, pssel.dither_adjust,         GSMTLConstantIndex_PS_DITHER_ADJUST);
++	setFnConstantB(fn, pssel.zclamp,                GSMTLConstantIndex_PS_ZCLAMP);
++	setFnConstantB(fn, pssel.zfloor,                GSMTLConstantIndex_PS_ZFLOOR);
++	setFnConstantB(fn, pssel.tcoffsethack,          GSMTLConstantIndex_PS_TCOFFSETHACK);
++	setFnConstantB(fn, pssel.urban_chaos_hle,       GSMTLConstantIndex_PS_URBAN_CHAOS_HLE);
++	setFnConstantB(fn, pssel.tales_of_abyss_hle,    GSMTLConstantIndex_PS_TALES_OF_ABYSS_HLE);
++	setFnConstantB(fn, pssel.tex_is_fb,             GSMTLConstantIndex_PS_TEX_IS_FB);
++	setFnConstantB(fn, pssel.automatic_lod,         GSMTLConstantIndex_PS_AUTOMATIC_LOD);
++	setFnConstantB(fn, pssel.manual_lod,            GSMTLConstantIndex_PS_MANUAL_LOD);
++	setFnConstantB(fn, pssel.region_rect,           GSMTLConstantIndex_PS_REGION_RECT);
++	setFnConstantI(fn, pssel.scanmsk,               GSMTLConstantIndex_PS_SCANMSK);
++	setFnConstantI(fn, pssel.aa1,                   GSMTLConstantIndex_PS_AA1);
++	setFnConstantB(fn, pssel.abe,                   GSMTLConstantIndex_PS_ABE);
++	setFnConstantI(fn, pssel.sw_aniso,              GSMTLConstantIndex_PS_SW_ANISO);
++	setFnConstantB(fn, pssel.rov_color,             GSMTLConstantIndex_PS_ROV_COLOR);
++	setFnConstantI(fn, pssel.rov_depth,             GSMTLConstantIndex_PS_ROV_DEPTH);
++}
++
++u8 GSDeviceMTL::MTLVSKey(GSHWDrawConfig::VSSelector vssel)
++{
++	VSSelector vssel_mtl;
++	vssel_mtl.fst = vssel.fst;
++	vssel_mtl.iip = vssel.iip;
++	vssel_mtl.point_size = vssel.point_size;
++	vssel_mtl.expand = vssel.expand;
++	return vssel_mtl.key;
++}
++
++NSString* GSDeviceMTL::HWPipelineName(const PipelineSelectorMTL& sel)
++{
++	return [NSString stringWithFormat:@"HW Render %x.%llx.%llx.%x", MTLVSKey(sel.vs), sel.ps.key_hi, sel.ps.key_lo, sel.extras.fullkey];
++}
++
++MRCOwned<MTLRenderPipelineDescriptor*> GSDeviceMTL::HWPipelineDesc(const PipelineSelectorMTL& sel)
++{
++	const PipelineSelectorExtrasMTL& extras = sel.extras;
++	VSSelector vssel_mtl(MTLVSKey(sel.vs));
++	const bool primid_tracking_init = sel.ps.date == 1 || sel.ps.date == 2;
++	// Blending has no effect if RGB is masked (GSHWDrawConfig::BlendState::IsEffective, from the key's copies).
++	const bool blend_effective = extras.blend_enable &&
++		(((extras.writemask & (MTLColorWriteMaskRed | MTLColorWriteMaskGreen | MTLColorWriteMaskBlue)) &&
++		  (extras.src_factor != GSDevice::CONST_ONE || extras.dst_factor != GSDevice::CONST_ZERO)) ||
++		 ((extras.writemask & MTLColorWriteMaskAlpha) && (extras.src_factor_alpha != GSDevice::CONST_ONE || extras.dst_factor_alpha != GSDevice::CONST_ZERO)));
+ 	MRCOwned<MTLRenderPipelineDescriptor*> pdesc = MRCTransfer([MTLRenderPipelineDescriptor new]);
+ 	if (vssel_mtl.point_size)
+ 		[pdesc setInputPrimitiveTopology:MTLPrimitiveTopologyClassPoint];
+@@ -2089,7 +2177,7 @@
+ 		color.destinationRGBBlendFactor = MTLBlendFactorOne;
+ 		color.writeMask = MTLColorWriteMaskRed;
+ 	}
+-	else if (blend.IsEffective(cms))
++	else if (blend_effective)
+ 	{
+ 		color.blendingEnabled = YES;
+ 		color.rgbBlendOperation = ConvertBlendOp(extras.blend_op);
+@@ -2109,11 +2197,7 @@
+ 		[color setPixelFormat:MTLPixelFormatR8Unorm];
+ 		[color setWriteMask:MTLColorWriteMaskNone];
+ 	}
+-	NSString* pname = [NSString stringWithFormat:@"HW Render %x.%llx.%llx.%x", vssel_mtl.key, pssel.key_hi, pssel.key_lo, extras.fullkey];
+-	auto pipeline = MakePipeline(pdesc, vs, ps, pname);
+-
+-	[m_current_render.encoder setRenderPipelineState:pipeline];
+-	m_hw_pipeline.insert(std::make_pair(fullsel, std::move(pipeline)));
++	return pdesc;
+ }
+ 
+ void GSDeviceMTL::MRESetDSS(DepthStencilSelector sel)
+@@ -2143,9 +2227,16 @@
+ 
+ static void textureBarrier(id<MTLRenderCommandEncoder> enc)
+ {
++#if TARGET_OS_OSX
+ 	[enc memoryBarrierWithScope:MTLBarrierScopeRenderTargets
+ 	                afterStages:MTLRenderStageFragment
+ 	               beforeStages:MTLRenderStageFragment];
++#else
++	// iOS has no render-target scope. texture_barrier is off there, so this is a fallback only.
++	[enc memoryBarrierWithScope:MTLBarrierScopeTextures
++	                afterStages:MTLRenderStageFragment
++	               beforeStages:MTLRenderStageFragment];
++#endif
+ }
+ 
+ void GSDeviceMTL::MRESetTexture(GSTexture* tex, int pos)

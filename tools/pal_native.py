@@ -89,6 +89,9 @@ def prepare(work, boot, dest, serial, misses=()):
             image,sep,offset = root.partition(':')
             canonical.add(aliases.get(image,image)+sep+offset)
         entries.write_text('\n'.join(sorted(canonical))+'\n')
+        # Build 23: guesses in code windows must look like compiled code, so data headers next to sound code are not checked
+        # (they change while the game runs, and the window then missed). EERECOMP_STRICT_WINDOWS=0 gives the old translation.
+        os.environ.setdefault('EERECOMP_STRICT_WINDOWS','1')
         run(work/'retail/ref-tools/eerecomp',boot,'--out',tmp,'--overlays',unique,'--entries',entries)
         for f in Path(tmp).iterdir():
             target = sources/f.name

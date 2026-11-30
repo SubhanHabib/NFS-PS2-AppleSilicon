@@ -1,0 +1,47 @@
+--- gs.cpp
++++ gs.cpp
+@@ -265,6 +265,14 @@
+ std::vector<std::pair<std::uint32_t, std::uint32_t>> g_seen_ranges;
+ std::uint32_t g_transfer_serial = 0, g_stale_first = 0, g_stale_bytes = 0;
+ bool g_transfer_stale = false;
++// Build 18: a small read of a depth buffer (Hot Pursuit 2 reads 32 x 32 depth pixels at the sun in every frame, for its lens
++// flare) waited for the GPU to finish all queued work, about 10 ms on an iPad. Now the read gets the copy started at the same
++// place one read before, when that copy is done and at most 4 fields old; a new copy starts for the next read. The flare can
++// react one frame late. Large depth reads (a game that reads its depth and writes it back) stay exact.
++// NFS_PS2_DEPTH_READ=exact brings back the old wait (an A/B aid).
++std::pair<std::uint32_t, std::uint32_t> g_depth_range{0, 0};
++std::uint64_t g_depth_frame = 0;
++std::uint32_t g_depth_serial = 0;
+ 
+ void download_source(const State &s) {
+     const std::uint32_t sbp = static_cast<std::uint32_t>(s.bitbltbuf) & 0x3FFFu, sbw = static_cast<std::uint32_t>(s.bitbltbuf >> 16) & 0x3Fu;
+@@ -282,7 +290,19 @@
+         return;
+     }
+     const std::pair<std::uint32_t, std::uint32_t> range{first, end - first};
++    static const bool exact_depth = [] { const char *v = std::getenv("NFS_PS2_DEPTH_READ"); return v && !std::strcmp(v, "exact"); }();
++    const bool small_depth = !exact_depth && (spsm == PSMZ32 || spsm == PSMZ24 || spsm == PSMZ16 || spsm == PSMZ16S) && w * h <= 64 * 64;
++    if (small_depth && queue::active() && range == g_depth_range && frames_run() - g_depth_frame <= 4) {
++        // The copy from one read before may still be on the GPU: wait for that one only, not for the newest work.
++        if (gpu::download_async(g_memory, first, end - first, g_transfer_serial) ||
++            (gpu::finish_download(g_depth_serial) && gpu::download_async(g_memory, first, end - first, g_transfer_serial))) {
++            g_depth_frame = frames_run();
++            g_depth_serial = g_transfer_serial;
++            return;
++        }
++    }
+     if (queue::active() && std::find(g_seen_ranges.begin(), g_seen_ranges.end(), range) != g_seen_ranges.end()) {
++        if (small_depth) g_depth_range = range, g_depth_frame = frames_run(), g_depth_serial = g_transfer_serial;
+         gpu::download_async(g_memory, first, end - first, g_transfer_serial);
+         g_transfer_stale = true;
+         g_stale_first = first;
+@@ -560,6 +580,9 @@
+     init();
+     std::memset(&g_state, 0, sizeof g_state);
+     std::memset(g_memory, 0, sizeof g_memory);
++#ifdef PS2_GPU
++    if (gpu_on()) gpu::write_state(std::vector<uint32_t>(kMemorySize / 4), 1, std::vector<uint32_t>(512));
++#endif
+     ++g_setup_generation;
+     g_transfer = Transfer{};
+     g_primitives = 0;

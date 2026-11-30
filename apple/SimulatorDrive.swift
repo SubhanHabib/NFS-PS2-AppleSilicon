@@ -1,9 +1,10 @@
-#if targetEnvironment(simulator) && HP2_NATIVE
+#if os(iOS) && HP2_NATIVE
 import Foundation
 import Vision
 
 // Launcher integration test. Touch input and physical controllers keep their
-// usual routes. This optional, deterministic controller lives on the simulator.
+// usual routes. This optional, deterministic controller runs only when a maintainer
+// launches the app with NFS_PS2_TEST_DRIVE=1 (simulator or a development iPhone).
 final class SimulatorDrive {
     static let shared=SimulatorDrive()
     private let active=["NFS_PS2_TEST_DRIVE","NFS_PS2_PAD_REPLAY"].contains { ProcessInfo.processInfo.environment[$0]=="1" }
@@ -73,7 +74,7 @@ final class SimulatorDrive {
         for i in 0..<Int(w*h) { data.append(rgb+4*i,count:3) }
         try? data.write(to:documents.appendingPathComponent(name),options:.atomic)
     }
-    func video(_ n:UInt64,_ pixels:UnsafePointer<UInt32>,_ w:UInt32,_ h:UInt32) {
+    func video(_ n:UInt64,_ image:UnsafePointer<UInt32>?,_ w:UInt32,_ h:UInt32) {
         if ProcessInfo.processInfo.environment["NFS_PS2_PAL_PREVIEW"]=="1" {
             let transitions:[UInt64:UInt16]=[175:8,184:0,300:0x4000,308:0,620:8,630:0,850:0x4000,860:0]
             if let value=transitions[n] { hp2_input(value,128) }
@@ -88,7 +89,7 @@ final class SimulatorDrive {
             checkedResume=true
             if ProcessInfo.processInfo.environment["NFS_PS2_TEST_RESUME"]=="1" {
                 let file=documents.appendingPathComponent("input.state")
-                if FileManager.default.fileExists(atPath:file.path) { hp2_test_state(file.path,1);return }
+                if FileManager.default.fileExists(atPath:file.path) { NSLog("PS2DRIVE resume requested at field %llu",n); hp2_test_state(file.path,1);return }
             }
         }
         frame=n
@@ -99,7 +100,7 @@ final class SimulatorDrive {
         if 2450..<2480 ~= n { stick=74 }
         if 2500..<2530 ~= n { stick=185 }
         if 2550..<2585 ~= n { pad=0x8000 }
-        if sequence.isEmpty && n>=2600 {
+        if sequence.isEmpty && n>=2600, let pixels=image {
             drive_road(&driver,pixels,Int32(w),Int32(h),n)
             pad=driver.buttons; stick=driver.stick
         }
@@ -112,17 +113,17 @@ final class SimulatorDrive {
             }
             let captures:[UInt64]=scenario=="save" ? [1665,1890,2070,2160,2205]:[150,195,240,285,330,375,420,465]
             if captures.contains(n) {
-                capture("\(scenario)-\(n).ppm",pixels,w,h)
+                if let pixels=image { capture("\(scenario)-\(n).ppm",pixels,w,h) }
             }
         } else if n>=2200 && n%600==0 {
-            capture("race-\(n).ppm",pixels,w,h)
+            if let pixels=image { capture("race-\(n).ppm",pixels,w,h) }
         }
         if !sequence.isEmpty {
             pad=0; stick=128
             for (window,buttons,axis) in sequence where window.contains(n) { pad |= buttons;stick=axis }
         }
-        if captureFrames.contains(n) { capture("pad-\(n).ppm",pixels,w,h) }
-        inspectResult(n,pixels,w,h)
+        if captureFrames.contains(n), let pixels=image { capture("pad-\(n).ppm",pixels,w,h) }
+        if let pixels=image { inspectResult(n,pixels,w,h) }
         if extended {
             if n>=2200 && n%2400==0 { hp2_test_state(documents.appendingPathComponent("race.state").path,0) }
             if n%12==0,let input=try? String(contentsOf:documents.appendingPathComponent("drive-input.txt"),encoding:.utf8) {
@@ -152,6 +153,22 @@ final class SimulatorDrive {
         if n%30==0 {
             let elapsed=ProcessInfo.processInfo.systemUptime-started
             try? String(format:"%llu %.3f\n",n,elapsed).write(to:documents.appendingPathComponent("guest-frames.txt"),atomically:true,encoding:.utf8)
+        }
+    }
+    // On a device the picture stays on the GPU until the display copy maps it, so
+    // NFS_PS2_CAPTURE_FRAMES also saves the first copied picture at or after each listed field.
+    private let shotLock=NSLock()
+    private var shotsLeft:[UInt64]=[]
+    private var shotsReady=false
+    func copied(_ n:UInt64,_ pixels:Data,_ w:UInt32,_ h:UInt32) {
+        guard active,!captureFrames.isEmpty else { return }
+        shotLock.lock()
+        if !shotsReady { shotsLeft=captureFrames.sorted(); shotsReady=true }
+        guard let target=shotsLeft.first,n>=target else { shotLock.unlock(); return }
+        shotsLeft.removeAll { $0<=n }
+        shotLock.unlock()
+        pixels.withUnsafeBytes { raw in
+            capture("shot-\(target).ppm",raw.bindMemory(to:UInt32.self).baseAddress!,w,h)
         }
     }
     func sound(_ p:UnsafePointer<Int16>,_ n:Int) {

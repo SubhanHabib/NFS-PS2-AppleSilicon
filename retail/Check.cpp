@@ -10,11 +10,31 @@
 #include <filesystem>
 #include <iterator>
 #include <vector>
+#include <chrono>
+#include <deque>
 struct PadEvent { uint64_t begin,end; unsigned buttons,axis; };
 static std::vector<PadEvent> sequence;
 static uint64_t frameLimit;
+// NFS_CHECK_TIMING=1: wall time every 50 guest frames. NFS_CHECK_DEFER=1: the app's deferred
+// readback (each map is claimed one picture later, as the app's copy queue does).
+static void timing(uint64_t f) {
+    static const bool on=getenv("NFS_CHECK_TIMING")!=nullptr;
+    static const auto start=std::chrono::steady_clock::now();
+    // Build 21: and the GPU's measured busy time so far (ms; gs_gpu of the phone's PS2BENCH line is this per second)
+    if (on && !(f%50)) fprintf(stderr,"[timing] %llu %.4f gpu %.1f\n",(unsigned long long)f,std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count(),ps2::gpu_busy_ms());
+    // Build 21: processor time per thread group (ms per s) and gs_gpu since the last line, every 500 fields.
+    if (on && !(f%500)) { char text[1024]{}; if (hp2_thread_cpu(text,sizeof text)) fprintf(stderr,"[cpu] %llu %s\n",(unsigned long long)f,text); }
+}
+static void deferred() {
+    static std::deque<void *> waiting;
+    if (void *job=hp2_take_display()) waiting.push_back(job);
+    while (waiting.size()>1) { hp2_map_display(waiting.front()); hp2_release_display(waiting.front()); waiting.pop_front(); }
+}
 static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
     static bool restored=false,saved=false;
+    timing(f);
+    static const bool defer=getenv("NFS_CHECK_DEFER")!=nullptr;
+    if (defer) deferred();
     if (!restored && getenv("NFS_CHECK_LOAD")) {
         restored=true;ps2::request_state_operation(true,getenv("NFS_CHECK_LOAD"),nullptr);
         return;
@@ -41,7 +61,10 @@ static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
     }
     hp2_input(mask,stick);
     static const uint64_t interval = getenv("NFS_CHECK_CAPTURE_EVERY") ? std::max(1,atoi(getenv("NFS_CHECK_CAPTURE_EVERY"))) : (sequence.empty()?150:45);
-    if ((f%interval)==0 || (frameLimit && f==frameLimit-1)) {
+    // Build 29: NFS_CHECK_CAPTURE_SHIFT=s takes the pictures at the fields f with (f+s)%every==0, so a cold boot lines up with a run
+    // that restarted (NFS_PS2_EXEC_RESTART) at field s. Names stay strict-<f>.
+    static const uint64_t shift = getenv("NFS_CHECK_CAPTURE_SHIFT") ? strtoull(getenv("NFS_CHECK_CAPTURE_SHIFT"),nullptr,10) : 0;
+    if (!defer && (((f+shift)%interval)==0 || (frameLimit && f==frameLimit-1))) {
         if (getenv("NFS_CHECK_TEMPORAL")) {
             float x=0,y=0;
             if (auto depth=hp2_temporal_depth(w,h,&x,&y)) {
@@ -71,6 +94,7 @@ int main(int argc,char **argv) {
     char reason[256]{};
     frameLimit=strtoull(argv[4],nullptr,10);
     hp2_temporal_enable(getenv("NFS_CHECK_TEMPORAL")!=nullptr);
+    if (getenv("NFS_CHECK_DEFER")) hp2_defer_display(1);
     const char *serial=getenv("NFS_CHECK_SERIAL");
     int code=serial ? hp2_play_reader(elf.data(),elf.size(),argv[2],argv[3],frameLimit,video,nullptr,reason,sizeof reason,0,nullptr,nullptr,serial)
                     : hp2_play(elf.data(),elf.size(),argv[2],argv[3],frameLimit,video,nullptr,reason,sizeof reason);

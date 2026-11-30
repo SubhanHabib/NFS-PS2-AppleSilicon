@@ -65,7 +65,10 @@ def emit(pc, w):
 def generate(trace,out):
     out.mkdir(exist_ok=True,parents=True)
     pages=defaultdict(lambda:defaultdict(set))
-    data=b''.join(p.read_bytes() for p in [trace,trace.with_name('iop-sections.bin')] if p.exists())
+    # iop-extra-sections.bin (pal_iop.record_extra): text of drivers the game loads after the capture (UG2 Online menu), read
+    # from strict miss snapshots. Optional; without it the tables are as before.
+    data=b''.join(p.read_bytes() for p in [trace,trace.with_name('iop-sections.bin'),trace.with_name('iop-extra-sections.bin')]
+                  if p.exists())
     for pc,w in struct.iter_unpack('<II',data[:len(data)//8*8]):
         pages[pc>>12][pc].add(w)
     prototypes=[]

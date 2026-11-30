@@ -5,7 +5,7 @@
 #include "../retail/Bridge.h"
 #ifdef __APPLE__
 #include <TargetConditionals.h>
-#if TARGET_OS_SIMULATOR
+#if TARGET_OS_IPHONE
 #include "../Tests/Drive.h"
 #endif
 #endif

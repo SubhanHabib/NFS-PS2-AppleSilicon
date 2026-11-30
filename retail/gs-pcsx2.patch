@@ -1,0 +1,229 @@
+--- gs_apple.cpp
++++ gs_apple.cpp
+@@ -13,6 +13,7 @@
+ #include "ps2/os.hpp"
+ #include "ps2/state.hpp"
+ #include "ps2/system.hpp"
++#include "pcsx2gs.h"
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -22,6 +23,7 @@
+ #include <functional>
+ #include <mutex>
+ #include <cstdio>
++#include <cstddef>
+ #include <cstdlib>
+ #include <cstring>
+ #include <vector>
+@@ -1089,6 +1091,16 @@
+ void write_image(const std::uint8_t *data, std::uint32_t qwords) { feed_image(data, static_cast<std::size_t>(qwords) * 16); }
+ 
+ std::atomic<std::uint32_t> g_downloads{0};
++
++static void trace_download(const DownloadKey &key, const std::uint8_t *data, std::size_t bytes, bool cached) {
++    static const bool on = std::getenv("PS2_TRACE_DOWNLOAD") != nullptr;
++    if (!on) return;
++    std::uint64_t h = 1469598103934665603ull;
++    for (std::size_t i = 0; i < bytes; ++i) h = (h ^ data[i]) * 1099511628211ull;
++    std::fprintf(stderr, "[download] frame %llu buf %llx pos %llx reg %llx off %u qw %u %s hash %016llx\n", static_cast<unsigned long long>(frame_count()),
++                 static_cast<unsigned long long>(key.buf), static_cast<unsigned long long>(key.pos), static_cast<unsigned long long>(key.reg),
++                 static_cast<unsigned>(key.offset), static_cast<unsigned>(key.qwords), cached ? "cached" : "fresh", static_cast<unsigned long long>(h));
++}
+ 
+ void read_image(std::uint8_t *data, std::uint32_t qwords) {
+     if (!queue::active()) {
+@@ -1112,6 +1124,7 @@
+             it->used = ++g_cache_clock;
+             it->frame = frames_run();
+             queue::post(queue::kDownloadAsync, qwords, 0, &key, sizeof key);
++            trace_download(key, data, bytes, true);
+             return;
+         }
+     }
+@@ -1120,6 +1133,7 @@
+     queue::post(queue::kDownload, qwords, 0, &target, sizeof target);
+     while (g_downloads.load() == seen) queue::wait(g_downloads, seen);
+     remember(key, data, bytes);
++    trace_download(key, data, bytes, false);
+ }
+ 
+ void note_transfer(std::uint32_t reg, std::uint64_t value) {
+@@ -1281,7 +1295,37 @@
+ #endif
+ }
+ 
++// PS2_GS=pcsx2 (pcsx2gs/, GPL-3.0): PCSX2's hardware renderer draws. kPresent runs its vsync and keeps the picture here;
++// display() and copy_frame() hand it on (PCSX2 has already deinterlaced it, so there is no weave). With deferred display
++// the picture stays on the GPU (pcsx2gs_take_display) and rgba is left empty, as the painter does.
++static int g_pc_picture = 0;
++static std::uint32_t g_pc_width = 0, g_pc_height = 0;
++static std::vector<std::uint32_t> g_pc_frame;
++static std::uint32_t *pc_resize(void *, std::size_t words) {
++    g_pc_frame.resize(words);
++    return g_pc_frame.data();
++}
++static bool pc_display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
++    if (!queue::active()) {
++        static bool told = false;
++        if (!told) told = true, std::fprintf(stderr, "[pcsx2gs] needs the GS thread (NFS_PS2_THREADS=1): no picture\n");
++        return false;
++    }
++    if (!g_pc_picture) return false;
++    width = g_pc_width;
++    height = g_pc_height;
++    if (g_pc_frame.size() == static_cast<std::size_t>(width) * height) rgba.swap(g_pc_frame);
++    else rgba.clear();
++    g_pc_frame.clear();
++    return true;
++}
++struct PcPresent {
++    DisplayRegs display;
++    pcsx2gs_regs pcsx2;
++};
++
+ double gpu_busy_ms() {
++    if (pcsx2gs_on()) return pcsx2gs_gpu_ms();
+ #ifdef PS2_GPU
+     return gpu::busy_ms();
+ #else
+@@ -1313,6 +1357,7 @@
+ bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return display(display_regs(), rgba, width, height); }
+ 
+ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
++    if (pcsx2gs_on()) return pc_display(rgba, width, height);
+     const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
+     if (circuit < 0) return false;
+     const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
+@@ -1377,6 +1422,7 @@
+ bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return copy_frame(display_regs(), rgba, width, height); }
+ 
+ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
++    if (pcsx2gs_on()) return pc_display(rgba, width, height);
+     static std::vector<std::uint32_t> previous;
+     bool got = false;
+ #ifdef PS2_GPU
+@@ -1431,9 +1477,23 @@
+ 
+ void post_present() {
+     const DisplayRegs regs = display_regs();
+-    queue::post(queue::kPresent, static_cast<std::uint32_t>(frame_count()), 0, &regs, sizeof regs);
++    if (pcsx2gs_on()) {
++        PcPresent both{regs, {}};
++        pcsx2gs_regs &p = both.pcsx2;
++        p.pmode = g_pmode, p.smode1 = g_smode1, p.smode2 = g_smode2, p.srfsh = g_srfsh, p.synch1 = g_synch1, p.synch2 = g_synch2, p.syncv = g_syncv;
++        p.dispfb[0] = g_dispfb[0], p.dispfb[1] = g_dispfb[1], p.display[0] = g_display[0], p.display[1] = g_display[1];
++        p.extbuf = g_extbuf, p.extdata = g_extdata, p.extwrite = g_extwrite, p.bgcolor = g_bgcolor;
++        p.csr = read_privileged(0x1000), p.imr = g_imr, p.busdir = g_busdir, p.siglblid = g_siglblid;
++        p.crt_mode = hw::crt_mode();
++        queue::post(queue::kPresent, static_cast<std::uint32_t>(frame_count()), 0, &both, sizeof both);
++    } else
++        queue::post(queue::kPresent, static_cast<std::uint32_t>(frame_count()), 0, &regs, sizeof regs);
+     ++g_posted_presents;
+-    for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);
++    static const std::uint32_t ahead = [] {
++        const char *v = std::getenv("PS2_PRESENT_AHEAD");
++        return v ? static_cast<std::uint32_t>(std::clamp(std::atoi(v), 0, 8)) : 2u;
++    }();
++    for (std::uint32_t done = g_presented.load(); g_posted_presents - done > ahead; done = g_presented.load()) queue::wait(g_presented, done);
+ }
+ 
+ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
+@@ -1458,10 +1518,23 @@
+             if (!cpu_at_start) cpu_at_start = step_cpu;
+         }
+         switch (h.type) {
+-        case queue::kGif: gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
+-        case queue::kGifReset: gif::render_reset(); break;
+-        case queue::kReset: render_reset(); break;
+-        case queue::kSoftReset: soft_reset(); break;
++        case queue::kGif:
++            if (!pcsx2gs_on()) gif::render(static_cast<int>(h.arg0), payload, h.arg1);
++            else if (h.arg0 & 0x100u) pcsx2gs_end_packet(static_cast<int>(h.arg0 & 3u));  // gif.cpp kEndPacket: arg1 is the kick address
++            else pcsx2gs_transfer(static_cast<int>(h.arg0), payload, h.arg1);
++            break;
++        case queue::kGifReset:
++            gif::render_reset();
++            if (pcsx2gs_on()) pcsx2gs_gif_reset();
++            break;
++        case queue::kReset:
++            render_reset();
++            if (pcsx2gs_on()) pcsx2gs_reset(1);
++            break;
++        case queue::kSoftReset:
++            soft_reset();
++            if (pcsx2gs_on()) pcsx2gs_reset(0);
++            break;
+         case queue::kVblank:
+             trace::frame_start(h.arg0);
+ #ifdef PS2_GPU
+@@ -1472,6 +1545,12 @@
+             DisplayRegs regs;
+             std::memcpy(&regs, payload, sizeof regs);
+             g_present_frame = h.arg0;
++            if (pcsx2gs_on()) {
++                pcsx2gs_regs p;
++                std::memcpy(&p, payload + sizeof regs, sizeof p);
++                g_pc_frame.clear();
++                g_pc_picture = pcsx2gs_vsync(&p, &g_pc_width, &g_pc_height, pc_resize, nullptr);
++            }
+             on_present(regs);
+             presented = true;
+             break;
+@@ -1480,8 +1559,11 @@
+         case queue::kDownload: {
+             std::uintptr_t target;
+             std::memcpy(&target, payload, sizeof target);
+-            exact_download();
+-            render_read_image(reinterpret_cast<std::uint8_t *>(target), h.arg0);
++            if (pcsx2gs_on()) pcsx2gs_read_fifo(reinterpret_cast<std::uint8_t *>(target), h.arg0);
++            else {
++                exact_download();
++                render_read_image(reinterpret_cast<std::uint8_t *>(target), h.arg0);
++            }
+             g_downloads.fetch_add(1);
+             queue::notify(g_downloads);
+             break;
+@@ -1490,8 +1572,10 @@
+             DownloadKey key;
+             std::memcpy(&key, payload, sizeof key);
+             std::vector<std::uint8_t> fresh(static_cast<std::size_t>(h.arg0) * 16);
+-            render_read_image(fresh.data(), h.arg0);
+-            if (key.buf == g_state.bitbltbuf && key.pos == g_state.trxpos && key.reg == g_state.trxreg) remember(key, fresh.data(), fresh.size());
++            std::uint64_t buf = g_state.bitbltbuf, pos = g_state.trxpos, reg = g_state.trxreg;
++            if (pcsx2gs_on()) pcsx2gs_read_fifo(fresh.data(), h.arg0), pcsx2gs_transfer_regs(&buf, &pos, &reg);
++            else render_read_image(fresh.data(), h.arg0);
++            if (key.buf == buf && key.pos == pos && key.reg == reg) remember(key, fresh.data(), fresh.size());
+             else forget(key);
+             break;
+         }
+@@ -1600,8 +1684,16 @@
+ std::atomic<std::uint32_t> g_state_done{0};
+ std::string g_state_error;
+ 
++static_assert(offsetof(State, q) == offsetof(pcsx2gs_env, q) && sizeof(pcsx2gs_env::ctx) == sizeof(State::ctx), "pcsx2gs_env follows gs.hpp State");
+ void render_state(ps2::state::Stream &s) {
+     flush_and_wait();
++    if (pcsx2gs_on() && s.saving()) {
++        pcsx2gs_env env;
++        pcsx2gs_save_state(&env, g_memory);
++        std::memcpy(&g_state, &env, offsetof(pcsx2gs_env, q));
++        g_state.q = env.q;
++        g_state.count = 0;
++    }
+     if (s.loading()) {
+         // What was read back from the picture memory of the program that has run on is not the picture memory that is loaded now: the
+         // copies kept to answer the next read (and the ranges that are read a frame late) start again, as in a program that was
+@@ -1665,6 +1757,12 @@
+         gpu::write_state(vram, scale, clut);
+     }
+ #endif
++    if (pcsx2gs_on() && s.loading()) {
++        pcsx2gs_env env;
++        std::memcpy(&env, &g_state, offsetof(pcsx2gs_env, q));
++        env.q = g_state.q;
++        pcsx2gs_load_state(&env, g_memory);
++    }
+ }
+ 
+ }

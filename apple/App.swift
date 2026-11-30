@@ -2,6 +2,7 @@ import AVFAudio
 import Foundation
 import GameController
 import SwiftUI
+import RecompLauncherUI
 import UniformTypeIdentifiers
 
 private func readDiscSectors(_ context:UnsafeMutableRawPointer?,_ offset:UInt64,_ out:UnsafeMutableRawPointer?,_ length:Int) -> Int {
@@ -85,25 +86,50 @@ final class Player: ObservableObject {
         #if HP2_NATIVE
         if disc.id != "sdk-fixture" && disc.importOnly != true {
             guard !retailRunning else { throw DiscError("The previous session is closing.") }
-            let iso=await library.imageURL(disc),card=data.1.appendingPathComponent("card.ps2")
+            let iso=await library.imageURL(disc)
+            // Maintainer test (Build 24): NFS_PS2_TEST_CARD=new with NFS_PS2_TEST_DRIVE=1 boots with a new, empty memory card in the
+            // app's temporary folder (a new name each start; iOS clears that folder itself), so a cold boot on a device follows the
+            // empty-card menus of the Mac checks. The player's own card is not opened.
+            let env=ProcessInfo.processInfo.environment
+            let card = env["NFS_PS2_TEST_DRIVE"]=="1" && env["NFS_PS2_TEST_CARD"]=="new"
+                ? FileManager.default.temporaryDirectory.appendingPathComponent("test-card-\(UUID().uuidString).ps2")
+                : data.1.appendingPathComponent("card.ps2")
+            if card.path.hasPrefix(FileManager.default.temporaryDirectory.path) { NSLog("PS2DRIVE new empty test card %@", card.lastPathComponent) }
             let compact = disc.compressed == true ? try Disc(iso) : nil
             buttons=0; axis=128; retailRunning=true; current=disc; message=""; stats="Booting from disc…"
-            do { try RetailOutput.shared.reset(pal:disc.serial.hasPrefix("SLES")) } catch { message="Audio output: "+error.localizedDescription }
+            let sixty=RetailOutput.applySixtyHz(disc.serial)
+            do { try RetailOutput.shared.reset(pal:disc.serial.hasPrefix("SLES") && !sixty) } catch { message="Audio output: "+error.localizedDescription }
             connect()
             disableTemporal()
-            let worker=Task.detached(priority:.userInitiated) { () -> String in
-                let readSectors: HP2Read = readDiscSectors
-                var detail=[CChar](repeating:0,count:320)
-                data.0.withUnsafeBytes { bytes in
-                    _=hp2_play_reader(bytes.bindMemory(to:UInt8.self).baseAddress,bytes.count,iso.path,card.path,0,
-                        { p,w,h,n in if let p { RetailOutput.shared.show(p,w,h,n) } },
-                        { p,frames in if let p { RetailOutput.shared.push(p,frames) } },&detail,detail.count,UInt64(disc.bytes),
-                        compact.map { Unmanaged.passUnretained($0).toOpaque() },compact == nil ? nil : readSectors,disc.serial)
+            RetailOutput.applyRenderer()
+            RetailOutput.applyScale()
+            // The guest gets its own thread: top scheduling class and a large stack,
+            // outside Swift's shared task pool (which it would hold for the whole session).
+            let reasonTask=Task { () -> String in
+                await withCheckedContinuation { (done:CheckedContinuation<String,Never>) in
+                    let thread=Thread {
+                        let readSectors: HP2Read = readDiscSectors
+                        var detail=[CChar](repeating:0,count:320)
+                        #if !targetEnvironment(simulator)
+                        hp2_defer_display(1)
+                        defer { hp2_defer_display(0) }
+                        #endif
+                        data.0.withUnsafeBytes { bytes in
+                            _=hp2_play_reader(bytes.bindMemory(to:UInt8.self).baseAddress,bytes.count,iso.path,card.path,0,
+                                { p,w,h,n in RetailOutput.shared.show(p,w,h,n) },
+                                { p,frames in if let p { RetailOutput.shared.push(p,frames) } },&detail,detail.count,UInt64(disc.bytes),
+                                compact.map { Unmanaged.passUnretained($0).toOpaque() },compact == nil ? nil : readSectors,disc.serial)
+                        }
+                        done.resume(returning:withExtendedLifetime(compact) { String(cString:detail) })
+                    }
+                    thread.name="PS2 EE"
+                    thread.qualityOfService = .userInteractive
+                    thread.stackSize=16<<20
+                    thread.start()
                 }
-                return withExtendedLifetime(compact) { String(cString:detail) }
             }
             Task {
-                let reason=await worker.value
+                let reason=await reasonTask.value
                 retailRunning=false
                 RetailOutput.shared.close()
                 if current?.id==disc.id { message=reason; stats="Session ended" }
@@ -191,7 +217,7 @@ final class Player: ObservableObject {
     }
     func back() {
         #if HP2_NATIVE
-        if current != nil && current?.id != "sdk-fixture" { hp2_stop() }
+        if current != nil && current?.id != "sdk-fixture" { hp2_stop(); RetailOutput.shared.setPaused(false) }
         #endif
         current = nil
         elf.removeAll()
@@ -201,7 +227,10 @@ final class Player: ObservableObject {
 
 struct LibraryView: View {
     @StateObject private var player = Player()
-    @AppStorage("temporalUpscaling") private var temporal = false
+    @AppStorage("temporalUpscaling") private var temporal = true
+    @AppStorage("internalScale") private var scale = 2
+    @AppStorage("ps2Output") private var output = 0
+    @AppStorage("ps2SixtyHz") private var sixty = false
     @State private var picking = false
     @State private var pickingFolder = false
     var body: some View {
@@ -219,7 +248,7 @@ struct LibraryView: View {
                 do { try await player.library.verifyInstalledImages() }
                 catch { player.message = error.localizedDescription }
             }
-            #if targetEnvironment(simulator)
+            #if os(iOS)
             if ProcessInfo.processInfo.environment["NFS_PS2_TEST_DRIVE"]=="1",player.current==nil,!player.busy {
                 let selected=ProcessInfo.processInfo.environment["NFS_PS2_TEST_REVISION"] ?? "hp2-us-v100"
                 if let disc=player.installed.first(where:{$0.id==selected}) { player.play(disc) }
@@ -228,6 +257,13 @@ struct LibraryView: View {
                     let url=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent(name)
                     if FileManager.default.fileExists(atPath:url.path) { player.pick(.success(url)) }
                 }
+            }
+            #else
+            // Maintainer test (25 Nov, Mac 120 Hz pacing check): NFS_PS2_TEST_DRIVE=1 starts the installed disc
+            // NFS_PS2_TEST_REVISION at launch, as on iOS (no pad script on the Mac). Off by default.
+            if ProcessInfo.processInfo.environment["NFS_PS2_TEST_DRIVE"]=="1",player.current==nil,!player.busy {
+                let selected=ProcessInfo.processInfo.environment["NFS_PS2_TEST_REVISION"] ?? "hp2-us-v100"
+                if let disc=player.installed.first(where:{$0.id==selected}) { player.play(disc) }
             }
             #endif
         }
@@ -238,7 +274,47 @@ struct LibraryView: View {
         .fileImporter(isPresented:$picking,allowedContentTypes:pickingFolder ? [.folder] : [.data],onCompletion:player.pick)
         #endif
     }
-    private var libraryContent: some View {
+    @ViewBuilder private var libraryContent: some View {
+        if player.current == nil {
+            ConsoleLauncher(.ps2, items: entries, message: player.message,
+                            progress: player.busy ? player.fraction : nil, busy: picking || player.busy)
+        } else { gameDetails }
+    }
+
+    private var entries: [LauncherItem] {
+        var rows = player.installed.map { disc in
+            disc.importOnly == true
+                ? LauncherItem(disc.imageSHA256, disc.title, detail: "Disc imported · Native gameplay in development")
+                : LauncherItem(disc.imageSHA256, "Play " + disc.title, detail: disc.serial + (disc.preview == true ? " · Preview" : ""), playable: true) { player.play(disc) }
+        }
+        rows.append(LauncherItem("image", "Choose disc image", icon: "opticaldiscdrive") { pickingFolder = false; picking = true })
+        rows.append(LauncherItem("folder", "Choose extracted folder", icon: "folder") { pickingFolder = true; picking = true })
+        #if HP2_NATIVE
+        rows.append(LauncherItem("scale", "Render resolution", detail: RetailOutput.renderName(scale)
+                                 + (RetailOutput.activeScale > 0 && RetailOutput.activeScale != scale ? " · after the app restarts" : ""),
+                                 icon: "arrow.up.left.and.arrow.down.right", group: "System") {
+            let list = RetailOutput.renderChoices
+            scale = list[((list.firstIndex(of: scale) ?? -1) + 1) % list.count]
+        })
+        if DiscSpatialScaler.supported {
+            rows.append(LauncherItem("temporal", "MetalFX", detail: temporal ? "Spatial" : "Off", icon: "wand.and.stars", group: "System") { temporal.toggle() })
+            if temporal {
+                rows.append(LauncherItem("output", "Output resolution", detail: RetailOutput.outputName(output), icon: "display", group: "System") {
+                    let list = RetailOutput.outputChoices
+                    output = list[((list.firstIndex(of: output) ?? -1) + 1) % list.count]
+                })
+            }
+        }
+        // 60 Hz for Europe discs with a known 60 Hz mode (Most Wanted). Saved, used from the next game start.
+        if player.installed.contains(where: { RetailOutput.sixtyHzDisc($0.serial) }) {
+            rows.append(LauncherItem("sixty", "60 Hz (Europe discs)", detail: sixty ? "On (60 a second, like the USA game)" : "Off (50 a second, as the disc)",
+                                     icon: "speedometer", group: "System") { sixty.toggle() })
+        }
+        #endif
+        return rows
+    }
+
+    private var gameDetails: some View {
         ScrollView {
             VStack(alignment: .leading,spacing:16) {
                 if let current = player.current {
@@ -277,35 +353,6 @@ struct LibraryView: View {
                         }
                     }
                     #endif
-                } else {
-                    Text("NFS PS2 Recomps").font(.largeTitle.bold())
-                    if !player.installed.isEmpty {
-                        ForEach(player.installed,id:\.imageSHA256) { disc in
-                            if disc.importOnly == true {
-                                VStack(alignment:.leading,spacing:3) {
-                                    Text(disc.title).font(.headline)
-                                    Text("Disc imported · Native gameplay in development").font(.caption).foregroundStyle(.secondary)
-                                }.accessibilityElement(children:.combine)
-                            } else {
-                            Button { player.play(disc) } label: {
-                                VStack(alignment:.leading) {
-                                    Text("Play \(disc.title)").font(.headline)
-                                    Text(disc.preview == true ? disc.serial+" · Preview" : disc.serial).font(.caption.monospaced()).foregroundStyle(.secondary)
-                                }
-                            }.buttonStyle(.bordered).disabled(player.busy)
-                            }
-                        }
-                    }
-                    Button("Choose disc image") { pickingFolder = false; picking = true }
-                        .buttonStyle(.borderedProminent).disabled(player.busy)
-                    Button("Choose extracted folder") { pickingFolder = true; picking = true }.disabled(player.busy)
-                    #if HP2_NATIVE
-                    if DiscTemporalScaler.supported {
-                        Toggle("MetalFX Temporal upscaling",isOn:$temporal).toggleStyle(.switch)
-
-                    }
-                    #endif
-                    if player.busy { ProgressView(value:player.fraction) }
                 }
                 if !player.message.isEmpty { Text(player.message).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
             }.frame(maxWidth:560,alignment:.leading).padding(24).frame(maxWidth:.infinity)
@@ -315,6 +362,36 @@ struct LibraryView: View {
 
 @main
 struct NFSApp: App {
+    init() {
+        let d = UserDefaults.standard
+        // Build 29: the 60 Hz row (Europe discs) is on by default on iPad. Its 120 Hz screen cannot show 50 pictures a
+        // second evenly (2 of every 5 stay 25 ms, 3 stay 16.7 ms); 60 is even there.
+        // Build 31: on by default on iPhone too. Build 30 on the iPhone 16 Pro, 2x, 60 Hz, link 60: MW pursuit 60.0 fields/s
+        // for 3 min, 0 sound gaps; MW race held 60 until about 9 min (about 100 s at "serious" heat), then 52-56 for a few s.
+        // Only the default changes: a saved choice (the row was tapped) still wins over a registered default.
+        #if os(iOS)
+        let sixtyDefault = true
+        #else
+        let sixtyDefault = false
+        #endif
+        d.register(defaults:["temporalUpscaling":true,"internalScale":2,"ps2Output":0,"ps2SixtyHz":sixtyDefault])
+        NSLog("[settings] 60 Hz default %@, saved %@", sixtyDefault ? "on" : "off",
+              d.persistentDomain(forName:Bundle.main.bundleIdentifier ?? "")?["ps2SixtyHz"].map { "\($0)" } ?? "none")
+        // Test only: NFS_PS2_TEST_STORED_SCALE=N saves Render N first, as an older build could have left it.
+        if let t = ProcessInfo.processInfo.environment["NFS_PS2_TEST_STORED_SCALE"], let v = Int(t) { d.set(v,forKey:"internalScale") }
+        // Build 20: 2x is the default. A saved 1x moves to 2x once; a later 1x choice is kept.
+        if !d.bool(forKey:"ps2RenderDefault2") {
+            if d.object(forKey:"internalScale") != nil && d.integer(forKey:"internalScale") == 1 { d.set(2,forKey:"internalScale") }
+            d.set(true,forKey:"ps2RenderDefault2")
+        }
+        // The menu offers Render 1x-3x. 19g kept GS scale 1x-4x under the same name, so a saved 4 (or anything
+        // else outside 1-3) moves to the 2x default.
+        let saved = d.integer(forKey:"internalScale")
+        if saved < 1 || saved > 3 {
+            d.set(2,forKey:"internalScale")
+            NSLog("[settings] saved Render %d is not a menu choice (1x-3x), now 2x", saved)
+        }
+    }
     #if os(iOS) && HP2_NATIVE
     @UIApplicationDelegateAdaptor(GameOrientation.self) var orientation
     #endif

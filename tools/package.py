@@ -17,7 +17,14 @@ def digest(p):
         for block in iter(lambda:f.read(1<<20),b''): sha.update(block)
     return sha.hexdigest()
 
-def package(work,out):
+def ee_build(exe):
+    """'on' when the player has the EEFAST start-up line (retail/eefast/EEFastSay.inc), 'off' when it has the plain-build
+    warning (EEFastWarn.inc), 'unknown' when it has neither (a runtime from before the warning existed, built without EEFAST)."""
+    data=Path(exe).read_bytes()
+    if b'PS2_EE fast build (EEFAST=ON)' in data: return 'on'
+    return 'off' if b'PS2_EE plain build (EEFAST=OFF)' in data else 'unknown'
+
+def package(work,out,allow_plain_ee=False):
     products=work/'products'
     images=[work/'baseline-products/NFS-PS2-unsigned.ipa',work/'validation/fixture-only.ipa',products/'NFS-PS2-unsigned.ipa']
     sizes=[p.stat().st_size for p in images]
@@ -46,10 +53,17 @@ def package(work,out):
         if any(line.split()[-1] in forbidden for line in imports.splitlines() if line.strip()):
             raise ValueError('Unexpected compiler or execution primitive in player')
         included=[n[len(prefix):] for n in names]
+        ipa_ee=ee_build(exe)
+    app=products/'macosx/NFSPS2.app'
+    mac_ee=ee_build(app/'Contents/MacOS/NFSPS2')
+    # A Build with the game modules must have EEFAST (about 15% less main CPU time); a plain one only on purpose.
+    if mods and (ipa_ee!='on' or mac_ee!='on'):
+        print('*'*100+f'\n*** WARNING: EEFAST IS OFF in this build (iPad/iPhone app: {ipa_ee}, Mac app: {mac_ee}).'
+              '\n*** The main CPU (EE) runs about 15% slower. Build the runtime with tools/build_retail.py or tools/eefast.py.\n'+'*'*100,flush=True)
+        if not allow_plain_ee: raise SystemExit('package.py: not packaging a Build without EEFAST (use --allow-plain-ee on purpose)')
     out.mkdir(parents=True,exist_ok=True)
     target=out/'NFS-PS2-development-unsigned.ipa'
     shutil.copy2(ipa,target)
-    app=products/'macosx/NFSPS2.app'
     subprocess.run(['codesign','--verify','--strict',app],check=True)
     if subprocess.check_output(['lipo','-archs',app/'Contents/MacOS/NFSPS2'],text=True).strip()!='arm64':
         raise ValueError('Mac app must be ARM64')
@@ -64,7 +78,8 @@ def package(work,out):
     info={'ipa':target.name,'build':plist['CFBundleVersion'],'sha256':digest(target),'compressedBytes':sizes[-1],'sharedLauncherBytes':sizes[0],
           'diagnosticIncrementBytes':sizes[1]-sizes[0],'hp2IncrementBytes':sizes[2]-sizes[1],
           'hp2ImportedImageBytes':record['bytes'],'fixtureImportedImageBytes':(out/'PS2SDK.iso').stat().st_size,
-          'filesInIPA':included,'catalog':catalog,'macExecutableSHA256':digest(dest/'Contents/MacOS/NFSPS2')}
+          'filesInIPA':included,'catalog':catalog,'macExecutableSHA256':digest(dest/'Contents/MacOS/NFSPS2'),
+          'eefast':{'ipa':ipa_ee,'mac':mac_ee}}
     if mods:
         measurements=work/'validation/pal-sizes'
         cumulative = [sizes[1],(measurements/'hp2.ipa').stat().st_size,
@@ -78,4 +93,5 @@ def package(work,out):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('work',type=external);parser.add_argument('output',type=external)
-    a=parser.parse_args();package(a.work,a.output)
+    parser.add_argument('--allow-plain-ee',action='store_true',help='Package a Build whose runtime has EEFAST=OFF (on purpose only)')
+    a=parser.parse_args();package(a.work,a.output,a.allow_plain_ee)

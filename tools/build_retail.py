@@ -1,9 +1,12 @@
 """Build the owner-only HP2 static translation and optional Mac verification runner."""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 from prepare import ROOT, external, run
 from lift_trace import generate
+from metal_gs import fetch
+from eefast import eefast_args
 
 
 def prepare(work):
@@ -20,14 +23,22 @@ def prepare(work):
     (p/'intro.inc').write_text('\n'.join(values)+'\n')
 
 
-def build(work,sdk,jobs,modules=None):
+def build(work,sdk,jobs,modules=None,metal=True):
     p=work/'retail'
     reference=work/'upstream/hp2/.local/ps2-native-recomp'
     path=p/(('combined-' if modules else 'strict-')+sdk)
     args=['cmake','-S',ROOT/'retail','-B',path,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
-          '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG','-DCMAKE_OSX_ARCHITECTURES=arm64',
+          '-DCMAKE_CXX_FLAGS_RELEASE='+os.environ.get('NFS_PS2_OPT','-O1')+' -DNDEBUG','-DCMAKE_OSX_ARCHITECTURES=arm64',
           '-DREFERENCE='+str(reference),'-DPRIVATE='+str(p)]
-    if modules: args.append('-DNFS_PAL_MODULES='+';'.join(modules))
+    args.append('-DNFS_WGPU='+(str(fetch(work,sdk)) if metal else ''))
+    if modules:
+        args.append('-DNFS_PAL_MODULES='+';'.join(modules))
+        # The combined runtime is the one that ships: EEFAST ON when the profile files are there, else OFF with a loud warning.
+        eefast,note=eefast_args(work)
+        args+=eefast
+        print(note,flush=True)
+    # NFS_PCSX2=<PCSX2 v2.8.2 tree> builds PCSX2's GS renderer in too (PS2_GS=pcsx2); empty turns it off. Unset keeps the build's choice.
+    if 'NFS_PCSX2' in os.environ: args.append('-DNFS_PCSX2='+os.environ['NFS_PCSX2'])
     if sdk!='macosx':
         sysroot=subprocess.check_output(['xcrun','--sdk',sdk,'--show-sdk-path'],text=True).strip()
         args+=['-DCMAKE_SYSTEM_NAME=iOS','-DCMAKE_OSX_SYSROOT='+sysroot,'-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0']
@@ -41,7 +52,8 @@ if __name__=='__main__':
     parser.add_argument('work',type=external)
     parser.add_argument('sdk',choices=['prepare','macosx','iphoneos','iphonesimulator'])
     parser.add_argument('-j',type=int,default=4)
+    parser.add_argument('--metal-gs',action=argparse.BooleanOptionalAction,default=True,help='Build the Metal GS rasterizer (default); disable for a software-only reference build')
     parser.add_argument('--pal',action='store_true',help='Link all three prepared PAL modules with the HP2 runtime')
     args=parser.parse_args()
     if args.sdk=='prepare': prepare(args.work)
-    else: build(args.work,args.sdk,args.j,['ug','ug2','mw'] if args.pal else None)
+    else: build(args.work,args.sdk,args.j,['ug','ug2','mw'] if args.pal else None,args.metal_gs)

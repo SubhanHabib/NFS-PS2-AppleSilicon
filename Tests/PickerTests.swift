@@ -1,7 +1,14 @@
 import XCTest
 
 final class PickerTests: XCTestCase {
+    private func openBrowser(_ app: XCUIApplication) {
+        let browser = app.buttons["Browser"]
+        XCTAssertTrue(browser.waitForExistence(timeout: 20), app.debugDescription)
+        browser.tap()
+    }
+
     private func importViaFiles(_ app:XCUIApplication,name:String) {
+        if !app.buttons["Choose disc image"].exists { openBrowser(app) }
         app.buttons["Choose disc image"].tap()
         continueAfterFailure = false
         let file = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH[c] %@",name)).firstMatch
@@ -93,14 +100,15 @@ final class PickerTests: XCTestCase {
             pause.lifetime = .keepAlways
             add(pause)
             app.buttons["Menu"].tap()
-            XCTAssertTrue(app.alerts.buttons["Return to game"].waitForExistence(timeout:5))
-            app.alerts.buttons["Return to game"].tap()
+            XCTAssertTrue(app.buttons["Return to game"].waitForExistence(timeout:5))
+            app.buttons["Return to game"].tap()
         }
         if withFixture {
             app.buttons["Menu"].tap()
-            app.alerts.buttons["Library"].tap()
+            app.buttons["Library"].tap()
             app.terminate()
             app.launch()
+            openBrowser(app)
             let playFixture=app.buttons.matching(NSPredicate(format:"label CONTAINS 'Play PS2SDK diagnostic'")).firstMatch
             let playRetail=app.buttons.matching(NSPredicate(format:"label CONTAINS 'Play Hot Pursuit 2'")).firstMatch
             XCTAssertTrue(playFixture.waitForExistence(timeout:10))
@@ -137,6 +145,7 @@ final class PickerTests: XCTestCase {
             },event,nil,.deliverImmediately)
             defer { CFNotificationCenterRemoveObserver(center,observer,CFNotificationName(event),nil) }
             if alreadyInstalled {
+                if !app.buttons["Choose disc image"].exists { openBrowser(app) }
                 let play=app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Play "+title)).firstMatch
                 XCTAssertTrue(play.waitForExistence(timeout:10))
                 play.tap()
@@ -147,11 +156,13 @@ final class PickerTests: XCTestCase {
             wait(for:[reached],timeout:300)
             let screenshot=XCTAttachment(screenshot:XCUIScreen.main.screenshot());screenshot.name=title;screenshot.lifetime = .keepAlways;add(screenshot)
             app.buttons["Menu"].tap()
-            XCTAssertTrue(app.alerts[title].exists)
-            app.alerts.buttons["Library"].tap()
+            XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout:5))
+            app.buttons["Library"].tap()
+            openBrowser(app)
             XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Play "+title)).firstMatch.waitForExistence(timeout:10))
         }
         app.terminate();app.launch()
+        openBrowser(app)
         for (_,title) in titles {
             XCTAssertTrue(app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Play "+title)).firstMatch.waitForExistence(timeout:10))
         }
@@ -179,6 +190,7 @@ final class PickerTests: XCTestCase {
         add(shot)
         app.terminate()
         app.launch()
+        openBrowser(app)
         let play = app.buttons.matching(NSPredicate(format:"label CONTAINS 'Play PS2SDK diagnostic'")).firstMatch
         XCTAssertTrue(play.waitForExistence(timeout:5))
         play.tap()

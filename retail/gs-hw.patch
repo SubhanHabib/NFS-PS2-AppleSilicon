@@ -1,0 +1,530 @@
+--- hwdraw.cpp
++++ hwdraw.cpp
+@@ -96,6 +96,10 @@
+ #include <unistd.h>
+ #endif
+ 
++namespace ps2::gs::gpu {
++const WGPUPassTimestampWrites *pass_timestamps(int kind);  // gpu.cpp: the time stamps of the next pass of a measured submit (nullptr when it is not measured)
++}
++
+ namespace ps2::gs::gpu::hw {
+ 
+ // ---------------------------------------------------------------- what the card path holds and creates
+@@ -180,13 +184,20 @@
+     if (g_memlog) note(S.enc, nullptr, 0);
+     return wgpuDeviceCreateCommandEncoder(d, ed);
+ }
+-inline WGPURenderPassEncoder begin_render(WGPUCommandEncoder e, const WGPURenderPassDescriptor *rd) {
++inline WGPURenderPassEncoder begin_render(WGPUCommandEncoder e, const WGPURenderPassDescriptor *rd, bool timed = false) {
+     if (g_memlog) note(S.rp, nullptr, 0), ++S.sub_passes;
+-    return wgpuCommandEncoderBeginRenderPass(e, rd);
++    if (!timed) return wgpuCommandEncoderBeginRenderPass(e, rd);
++    WGPURenderPassDescriptor d = *rd;  // a pass of the submit's own encoder: it is timed with the submit's other passes (gpu.cpp pass_timestamps)
++    d.timestampWrites = gpu::pass_timestamps(1);
++    return wgpuCommandEncoderBeginRenderPass(e, &d);
+ }
+-inline WGPUComputePassEncoder begin_compute(WGPUCommandEncoder e, const WGPUComputePassDescriptor *cd) {
++inline WGPUComputePassEncoder begin_compute(WGPUCommandEncoder e, const WGPUComputePassDescriptor *cd, bool timed = false) {
+     if (g_memlog) note(S.cp, nullptr, 0), ++S.sub_passes;
+-    return wgpuCommandEncoderBeginComputePass(e, cd);
++    if (!timed) return wgpuCommandEncoderBeginComputePass(e, cd);
++    WGPUComputePassDescriptor d = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
++    if (cd) d = *cd;
++    d.timestampWrites = gpu::pass_timestamps(2);
++    return wgpuCommandEncoderBeginComputePass(e, &d);
+ }
+ 
+ // The process's resident memory in MB (the title bar's number, host/window.cpp resident_mb) and the memory it has committed (Windows: the private bytes, Linux: VmData).
+@@ -493,7 +504,7 @@
+ static_assert(sizeof(Vtx) == 48);
+ 
+ // How one setup (one state of the chip's registers) is drawn by the card.
+-enum Factor { kZero, kOne, kSrcA, kInvSrcA, kConst, kInvConst };
++enum Factor { kZero, kOne, kSrcA, kInvSrcA, kConst, kInvConst, kDstA };  // kDstA: Build 21, the target's alpha (the C = Ad form, drawn twice)
+ struct Look {
+     bool ok = false, skip = false, two_pass = false, alpha_out = false, zwrite = false, alpha_two = false;
+     const char *why = "";
+@@ -504,8 +515,11 @@
+     std::uint32_t ztest = 0;  // 0 always, 1 greater or equal, 2 greater
+     std::uint32_t mask = 15;  // colour write mask: 1 red, 2 green, 4 blue, 8 alpha
+     float constant = 0;
++    // Build 21: Cs * Ad + Cd. The card's factor is the target's alpha as stored (a / 255), the chip's is a / 128: the colour is drawn twice, each time adding Cs * Ad / 256
++    // (the shader scales Cs by 255 / 256). The first draw leaves the alpha channel and the depth alone (the second reads the old alpha as its factor, then writes them).
++    bool twice = false;
+     bool operator==(const Look &o) const {
+-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant;
++        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && twice == o.twice;
+     }
+ };
+ 
+@@ -519,10 +533,17 @@
+ //   (Cs,Cd,0) = Cs*c - Cd*c            -> src c, dst c, subtract
+ //   (Cs,0,0) = Cs*c                    -> src c, dst 0, add
+ // and the ones that do not change anything (A = B). Everything else, and C = Ad (the card's alpha factor would be a/255, the chip's a/128), is left out.
++const bool g_dst_alpha = os::env("PS2_GPU_HW_DSTA") != "0";  // Build 21: Cs * Ad + Cd on the card (two draws); PS2_GPU_HW_DSTA=0 leaves it to the painter
+ bool blend_of(const std::uint32_t *s, Look &l) {
+     const std::uint32_t modes = s[7], a = (modes >> 12) & 3u, b = (modes >> 14) & 3u, c = (modes >> 16) & 3u, d = (modes >> 18) & 3u;
++    if (c == 1 && g_dst_alpha && a == 0 && b == 2 && d == 1) {  // (Cs - 0) * Ad + Cd: adds, so the two halves can be drawn one after the other
++        l.blend = true;
++        l.src = kDstA, l.dst = kOne, l.op = 0;
++        l.twice = true;
++        return true;
++    }
+     if (c == 1) {
+-        l.why = "blend factor is destination alpha";
++        l.why = a == 0 && b == 2 && d == 1 ? "blend factor is destination alpha (switched off)" : "blend factor is destination alpha (not an addition)";
+         return false;
+     }
+     if (c == 3 || a == 3 || b == 3 || d == 3) {
+@@ -568,7 +589,9 @@
+     if ((modes >> 28) & 3u) { l.why = "scan mask"; return l; }
+     if (fpsm != 0 && fpsm != 1 && fpsm != 2 && fpsm != 0x0A) { l.why = "frame format"; return l; }
+     const bool zte = flags & 512u;
+-    if (zte && s[6] != 0x31) { l.why = "depth format"; return l; }
++    // Build 21: the 16-bit depth formats too (the depth is the card's float, cut to 0xFFFF at the corners, written back and loaded with the format's own swizzle)
++    static const bool z16 = os::env("PS2_GPU_HW_Z16") != "0";
++    if (zte && s[6] != 0x31 && !(z16 && (s[6] == 0x32 || s[6] == 0x3A))) { l.why = "depth format"; return l; }
+     if ((flags & 2u) && !decodable) { l.why = "texture window or size"; return l; }
+     l.mask = 0;
+     if (fpsm <= 1) {
+@@ -578,9 +601,21 @@
+             else if (m != 0xFF) { l.why = "partial frame mask"; return l; }
+         }
+         if (fpsm == 1) l.mask &= 7u;
+-    } else {
+-        if (s[4] & 0xFFFFu) { l.why = "partial frame mask"; return l; }
+-        l.mask = 15;
++    } else {  // Build 21: 16-bit frames take the mask as the painter does (pack16): red bits 3-7, green 11-15, blue 19-23, alpha bit 31; a channel is kept or written whole
++        static const std::uint32_t groups[4] = {0xF8u, 0xF800u, 0xF80000u, 0x80000000u};
++        for (int i = 0; i < 4; ++i) {
++            const std::uint32_t m = s[4] & groups[i];
++            if (m == 0) l.mask |= 1u << i;
++            else if (m != groups[i]) {
++                static const bool say = os::env("PS2_GPU_HW_TIME") == "1";
++                if (say) {
++                    static std::uint32_t told[8] = {}, n = 0;
++                    if (n < 8 && std::find(told, told + n, s[4]) == told + n) told[n++] = s[4], std::fprintf(stderr, "[hw-live] 16-bit frame mask %08X: a channel kept in part\n", s[4]);
++                }
++                l.why = "partial frame mask";
++                return l;
++            }
++        }
+     }
+     bool zwrite = zte && !(flags & 32u);
+     bool keep_alpha = false;  // a failed alpha test leaves the old alpha in place (failure mode 3: colour written, alpha and depth not)
+@@ -611,6 +646,7 @@
+         if (!blend_of(s, l)) return l;
+         if (!l.blend) l.alpha_out = false;  // a plain write (A = B = Cs...) uses no factor: the stored alpha is the raw one
+     }
++    if (l.twice && keep_alpha && (l.mask & 8u)) { l.why = "destination alpha factor with the alpha kept on failure"; return l; }
+     if (((l.alpha_out && l.blend) || keep_alpha) && (l.mask & 8u)) {  // the blend uses the shape alpha as its factor (a/128 here, the stored alpha is a/255), or a failed test keeps the old alpha: dual-source blending or a draw of its own writes the alpha channel
+         l.alpha_two = true;
+         l.mask &= 7u;
+@@ -1096,7 +1132,15 @@
+ 
+ // Draws that split one shape over several passes (the alpha test's depth pass, or, without dual-source blending, the alpha channel's own draw) are in the chip's order
+ // only when no shape of a segment depends on an earlier one.
+-bool split_draws(const Look &l) { return l.two_pass || (l.alpha_two && !g_dual); }
++bool split_draws(const Look &l) { return l.two_pass || (l.alpha_two && !g_dual) || (l.twice && ((l.mask & 8u) || l.zwrite)); }
++// Build 21: the first of the two draws of the C = Ad form (colour only: the alpha channel and the depth are the second draw's)
++Look first_half(const Look &l) {
++    Look h = l;
++    h.mask &= 7u;
++    h.zwrite = false;
++    h.two_pass = false;
++    return h;
++}
+ 
+ std::uint32_t add_param(std::initializer_list<std::uint32_t> values) {
+     std::array<std::uint32_t, 64> r{};
+@@ -1111,14 +1155,66 @@
+     return (r[1] & 3u) == 0 ? std::fabs(0.5 / f(r[10])) : w * h;
+ }
+ 
++double g_zmax = 16777215.0;
++std::uint64_t g_z_cut = 0;  // triangles with corners on both sides of a 16-bit depth's largest value (PS2_GPU_HW_TIME=1)  // Build 21: the depth format's largest value (setup word 23) for the shapes being turned into corners
+ void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t colour, float s, float t, float q, float fog, std::uint32_t si) {
+     Vtx v;
+     v.x = x, v.y = y;
+-    v.z = static_cast<float>(std::clamp(z, 0.0, 16777215.0) / 16777216.0);
++    v.z = static_cast<float>(std::clamp(z, 0.0, g_zmax) / 16777216.0);
+     v.r = static_cast<float>(colour & 0xFFu), v.g = static_cast<float>((colour >> 8) & 0xFFu), v.b = static_cast<float>((colour >> 16) & 0xFFu), v.a = static_cast<float>(colour >> 24);
+     v.s = s, v.t = t, v.q = q, v.fog = fog;
+     v.si = si;
+     out.push_back(v);
++}
++
++// Build 21: a triangle with corners on both sides of the depth format's largest value (16-bit depth). The chip cuts each pixel's depth to that
++// value; cutting the corners would give the wrong depth inside. So the triangle is cut along the line where its depth reaches the value: the part
++// below keeps its depth, the part above gets the value at every corner. Exact, as the card interpolates everything linearly in screen space.
++void tri_corners(std::vector<Vtx> &out, const std::uint32_t *r, std::uint32_t si) {
++    struct C { double v[11]; };  // x, y, z, r, g, b, a, s, t, q, fog
++    C c[3];
++    for (int k = 0; k < 3; ++k) {
++        const std::uint32_t col = r[12 + k];
++        const double dz = k == 0 ? 0.0 : f(r[24 + k]);
++        c[k] = C{{f(r[4 + 2 * k]), f(r[5 + 2 * k]), static_cast<double>(r[24]) + dz, static_cast<double>(col & 0xFFu), static_cast<double>((col >> 8) & 0xFFu),
++                  static_cast<double>((col >> 16) & 0xFFu), static_cast<double>(col >> 24), f(r[15 + 3 * k]), f(r[16 + 3 * k]), f(r[17 + 3 * k]),
++                  static_cast<double>((r[11] >> (8 * k)) & 0xFFu)}};
++    }
++    const auto put = [&](const C &a, double z) {
++        Vtx v;
++        v.x = static_cast<float>(a.v[0]), v.y = static_cast<float>(a.v[1]);
++        v.z = static_cast<float>(std::clamp(z, 0.0, g_zmax) / 16777216.0);
++        v.r = static_cast<float>(a.v[3]), v.g = static_cast<float>(a.v[4]), v.b = static_cast<float>(a.v[5]), v.a = static_cast<float>(a.v[6]);
++        v.s = static_cast<float>(a.v[7]), v.t = static_cast<float>(a.v[8]), v.q = static_cast<float>(a.v[9]), v.fog = static_cast<float>(a.v[10]);
++        v.si = si;
++        out.push_back(v);
++    };
++    const double zm = g_zmax;
++    const bool over = c[0].v[2] > zm || c[1].v[2] > zm || c[2].v[2] > zm, under = c[0].v[2] < zm || c[1].v[2] < zm || c[2].v[2] < zm;
++    static const bool cut = os::env("PS2_GPU_HW_ZCUT") != "0";  // PS2_GPU_HW_ZCUT=0: cut the corners only (the old way)
++    if (!(over && under) || !cut) {
++        if (over && under) ++g_z_cut;
++        for (int k = 0; k < 3; ++k) put(c[k], c[k].v[2]);
++        return;
++    }
++    ++g_z_cut;
++    C lo[4], hi[4];
++    int nl = 0, nh = 0;
++    for (int i = 0; i < 3; ++i) {
++        const C &a = c[i], &b = c[(i + 1) % 3];
++        const double za = a.v[2], zb = b.v[2];
++        if (za <= zm) lo[nl++] = a;
++        if (za >= zm) hi[nh++] = a;
++        if ((za < zm && zb > zm) || (za > zm && zb < zm)) {
++            const double t = (zm - za) / (zb - za);
++            C m;
++            for (int q = 0; q < 11; ++q) m.v[q] = a.v[q] + (b.v[q] - a.v[q]) * t;
++            m.v[2] = zm;
++            lo[nl++] = m, hi[nh++] = m;
++        }
++    }
++    for (int i = 1; i + 1 < nl; ++i) put(lo[0], lo[0].v[2]), put(lo[i], lo[i].v[2]), put(lo[i + 1], lo[i + 1].v[2]);
++    for (int i = 1; i + 1 < nh; ++i) put(hi[0], zm), put(hi[i], zm), put(hi[i + 1], zm);
+ }
+ 
+ std::uint32_t target_for(const Batch &b) {
+@@ -1899,6 +1995,7 @@
+     case kSrcA: return WGPUBlendFactor_SrcAlpha;
+     case kInvSrcA: return WGPUBlendFactor_OneMinusSrcAlpha;
+     case kConst: return WGPUBlendFactor_Constant;
++    case kDstA: return WGPUBlendFactor_DstAlpha;
+     default: return WGPUBlendFactor_OneMinusConstant;
+     }
+ }
+@@ -1908,7 +2005,7 @@
+ // the live path routes a shape to the painter meanwhile. The keys that were needed are written to games/<name>/hw/pipelines.txt and made at the next start.
+ std::uint32_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
+     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
+-    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22);
++    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.twice ? 1u : 0u) << 23);
+ }
+ std::mutex g_scope_mutex;
+ std::set<std::uint32_t> g_pending;  // keys whose creation was started
+@@ -1977,9 +2074,9 @@
+     // BMODE 2 / 3 = the shader computes the product floor / ceil(Cs * C) itself; BMODE 1 = the colour is moved down by whole levels so that the
+     // card's rounding to nearest comes out as the chip's cutting down (the forms that multiply the target as well)
+     const bool colour_draw = !depth_only && !alpha_only && g_round > 0.0f;
+-    const bool shifted = colour_draw && l.blend && !l.premul && l.src >= kSrcA;
++    const bool shifted = colour_draw && l.blend && !l.premul && l.src >= kSrcA && l.src != kDstA;
+     k[4].key = sv("BMODE");
+-    k[4].value = !colour_draw || !l.blend && !l.premul ? 0.0 : l.premul == 1 ? 2.0 : l.premul == 2 ? 3.0 : shifted ? 1.0 : 0.0;
++    k[4].value = l.twice && !depth_only && !alpha_only ? 4.0 : !colour_draw || !l.blend && !l.premul ? 0.0 : l.premul == 1 ? 2.0 : l.premul == 2 ? 3.0 : shifted ? 1.0 : 0.0;
+     k[5].key = sv("BFAC");
+     k[5].value = l.fix ? 1.0 : 0.0;
+     k[6].key = sv("BINV");
+@@ -2294,6 +2391,7 @@
+     // all the pipelines the runs use, compiled before anything is timed
+     for (const Run &r : P.runs) {
+         pipeline_for(r.look, false);
++        if (r.look.twice) pipeline_for(first_half(r.look), false);
+         if (r.look.two_pass) pipeline_for(r.look, true);
+         if (r.look.alpha_two && !g_dual) pipeline_for(r.look, false, true);
+     }
+@@ -2429,6 +2527,10 @@
+                 };
+                 const auto shape_draws = [&](std::uint32_t first, std::uint32_t count) {
+                     if (r.look.alpha_two && !g_dual && !(skip & kSkipDepthDraw)) draw(false, true, first, count);  // alpha channel first (it only tests depth), then colour (which writes it)
++                    if (r.look.twice) {
++                        wgpuRenderPassEncoderSetPipeline(rp, pipeline_for(first_half(r.look), false, false));
++                        wgpuRenderPassEncoderDraw(rp, count, 1, first, 0);
++                    }
+                     draw(false, false, first, count);
+                     if (r.look.two_pass && !(skip & kSkipDepthDraw)) draw(true, false, first, count);
+                 };
+@@ -2811,6 +2913,7 @@
+ // The GPU objects of one size of one target. Work that is already in the list keeps pointing at the Gen it was made for when the target grows.
+ struct Gen {
+     int w = 0, h = 0;
++    std::uint32_t fbp = 0;  // the picture's frame-buffer base (for the per-picture counts of aff)
+     std::uint64_t id = 0;  // never reused, so a cached bind group can name the picture it samples
+     WGPUTexture color = nullptr, depth = nullptr;
+     WGPUTextureView color_view = nullptr, depth_view = nullptr;
+@@ -3097,6 +3200,7 @@
+     auto &slot = LV.heights[key];
+     slot = {std::max(h, slot.first), frame};
+     t.g = make_gen(w, std::max(h, t.g ? t.g->h : 0));
++    t.g->fbp = t.fbp;
+ }
+ 
+ Tgt *find_target(std::uint32_t fbp, std::uint32_t fbw, std::uint32_t fpsm) {
+@@ -3141,6 +3245,7 @@
+     int worst = 1;
+     const auto take = [&](int st) { worst = st == 0 ? 0 : (worst == 0 ? 0 : std::min(worst, st)); };
+     take(pipe_state(l, false, false));
++    if (l.twice) take(pipe_state(first_half(l), false, false));
+     if (l.two_pass) take(pipe_state(l, true, false));
+     if (l.alpha_two && !g_dual) take(pipe_state(l, false, true));
+     g_route_waits = worst == -1;
+@@ -3174,7 +3279,7 @@
+         l.blend = k & 1u, l.src = (k >> 1) & 7u, l.dst = (k >> 4) & 7u, l.op = (k >> 7) & 3u, l.ztest = (k >> 9) & 3u, l.zwrite = (k >> 11) & 1u, l.mask = (k >> 12) & 15u, l.two_pass = (k >> 16) & 1u;
+         const bool depth_only = (k >> 17) & 1u, alpha_only = (k >> 18) & 1u, dual = (k >> 19) & 1u;
+         l.alpha_two = dual;  // the key only holds "dual" (alpha_two with dual-source blending); a key made without it has alpha_only set or alpha_two is not part of it
+-        l.premul = (k >> 20) & 3u, l.fix = (k >> 22) & 1u;
++        l.premul = (k >> 20) & 3u, l.fix = (k >> 22) & 1u, l.twice = (k >> 23) & 1u;
+         if (pipe_key(l, depth_only, alpha_only) != k) continue;  // made on a device without dual-source blending: not this one's key
+         if (!g_gpu.pipelines.count(k)) pipeline_for(l, depth_only, alpha_only, true), ++made;
+     }
+@@ -3769,11 +3874,12 @@
+         }
+         const std::uint32_t si = base + r[0];
+         const std::size_t before = LV.vertices.size();
++        {
++            const std::uint32_t zm = b.setups[static_cast<std::size_t>(r[0]) * kSetupWords + 23];
++            g_zmax = static_cast<double>(std::min<std::uint32_t>(zm, 0xFFFFFFu));
++        }
+         if (kind == 0) {
+-            for (int k = 0; k < 3; ++k) {
+-                const double dz = k == 0 ? 0.0 : f(r[24 + k]);
+-                corner(LV.vertices, f(r[4 + 2 * k]), f(r[5 + 2 * k]), static_cast<double>(r[24]) + dz, r[12 + k], f(r[15 + 3 * k]), f(r[16 + 3 * k]), f(r[17 + 3 * k]), static_cast<float>((r[11] >> (8 * k)) & 0xFFu), si);
+-            }
++            tri_corners(LV.vertices, r, si);  // cut along the depth's largest value when the corners are on both sides of it
+         } else {
+             const float x0 = f(r[4]), y0 = f(r[5]), x1 = x0 + f(r[6]), y1 = y0 + f(r[7]);
+             const float s0 = f(r[15]), t0 = f(r[16]), s1 = f(r[18]), t1 = f(r[19]), q = f(r[20]), fog = static_cast<float>((r[11] >> 8) & 0xFFu);
+@@ -3832,10 +3938,38 @@
+ }
+ 
+ }  // namespace live
++
++// Build 21: picture affinity (PS2_GPU_HW_AFFINITY=N, 0 = off). On Apple GPUs every render pass loads and stores the whole picture, and each
++// load or store between the card and memory is a pass too, so a picture the card draws few setups on per pass costs more than the painter.
++// A picture with fewer than N card setups per pass (render passes plus loads and stores) over the last 8 shown frames is left to the painter
++// for the next 120 frames, then tried again. Counted per frame-buffer base. 8 frames, not 1: games swap two pictures each frame (MW: fbp 0
++// and 4096), and the frame a picture is shown it gets almost no setups.
++namespace aff {
++struct Pic { std::uint32_t refused = 0, pong = 0; std::uint64_t until = 0, refused_all = 0, pong_all = 0, banned_frames = 0, routes = 0, draw_passes = 0, syncs = 0, last_routes = 0, frames = 0; std::uint32_t fr_setups = 0, fr_ops = 0; };
++std::unordered_map<std::uint32_t, Pic> g_pics;
++std::uint64_t g_frame = 0;
++int limit() { static const int n = std::atoi(os::env("PS2_GPU_HW_AFFINITY").c_str()); return n; }
++void frame_end() {
++    ++g_frame;
++    const int n = limit();
++    for (auto &[fbp, p] : g_pics) {
++        if (p.until > g_frame) ++p.banned_frames;
++        if (p.routes != p.last_routes) ++p.frames, p.last_routes = p.routes;
++        static const bool aff_log = os::env("PS2_GPU_HW_AFFINITY_LOG") == "1";
++        if (aff_log && (p.fr_ops || p.fr_setups)) std::fprintf(stderr, "[aff] frame %llu fbp %u: %u setups, %u passes\n", static_cast<unsigned long long>(g_frame), fbp, p.fr_setups, p.fr_ops);
++        p.refused = 0, p.pong = 0;
++        if (g_frame % 8) continue;
++        if (n > 0 && p.fr_ops > 0 && p.fr_setups < static_cast<std::uint32_t>(n) * p.fr_ops) p.until = g_frame + 120;
++        p.fr_setups = 0, p.fr_ops = 0;
++    }
++}
++}  // namespace aff
+ 
++
+ bool live_on() { return live::LV.on; }
+ void live_position(std::uint32_t commands) { live::LV.at = commands; }
+ 
++
+ int live_route(const std::uint32_t *s) {
+     using namespace live;
+     if (!LV.on) return 0;
+@@ -3844,10 +3978,14 @@
+     const Look l = classify(s, decodable_of(s));
+     g_pre_last = -1;
+     g_route_waits = false;
++    aff::Pic &pic = aff::g_pics[s[1]];
++    ++pic.routes;
+     if (!l.ok) {
+         ++LV.st.refused[l.why];
++        ++pic.refused, ++pic.refused_all;
+         return 0;
+     }
++    if (pic.until > aff::g_frame) return 0;  // left to the painter for now (see aff)
+     g_pre_last = PRE.on ? pre_set_id(pre_look_id(l), -1, AlphaRange()) : -1;
+     if (l.skip) return 2;
+     if (!only_class(l.two_pass ? 1 : l.alpha_two ? 2 : 0)) return 0;
+@@ -3869,6 +4007,7 @@
+         fill_alt(e, s);
+         if (e.has_alt) g_pre_last = pre_set_id(g_pre_sets[static_cast<std::size_t>(g_pre_last)].orig, pre_look_id(e.alt), e.rng);
+     }
++    ++pic.fr_setups;
+     return 1;
+ }
+ bool live_waits() { return live::g_route_waits; }
+@@ -3938,6 +4077,7 @@
+     }
+ }
+ 
++std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> g_painter_why;  // PS2_GPU_HW_TIME=1: painter batches by reason (batches, shapes)
+ // The painter draws a batch: it reads the textures, the colour it blends into and the depth it tests, and it writes colour and depth.
+ void live_painter(const LiveBatch &b) {
+     using namespace live;
+@@ -3946,6 +4086,18 @@
+     g_last_card = false;
+     ++LV.st.painter_batches;
+     LV.st.painter_shapes += b.prim_count;
++    if (g_time && b.setup_count) {  // Build 21 (PS2_GPU_HW_TIME=1): why the painter drew this batch, by the first setup the card refuses (or "card could": lines, points, routing)
++        const char *why = "card could draw its setups (lines/points, small batch or a run that needed the check)";
++        for (std::uint32_t i = 0; i < b.setup_count; ++i) {
++            const Look l = classify(b.setups + i * 40, decodable_of(b.setups + i * 40));
++            if (!l.ok) { why = l.why; break; }
++        }
++        char key[200];
++        std::snprintf(key, sizeof key, "%s; frame psm %02X%s", why, b.fpsm, b.zte ? (b.zpsm == 0x30 || b.zpsm == 0x31 ? ", z24/32" : ", z16") : "");
++        auto &k = g_painter_why[key];
++        ++k.first;
++        k.second += b.prim_count;
++    }
+     for (std::uint32_t i = 0; i < b.read_count; ++i) write_back(pages_bytes(b.reads[2 * i], b.reads[2 * i + 1]), LV.st.by_painter);
+     Rect B;
+     B.add(std::max(b.minx, 0), std::max(b.miny, 0), std::min(b.maxx, 2047), std::min(b.maxy, 2047));
+@@ -3953,8 +4105,14 @@
+     Pg Pc, Pz;
+     pages_of(b.fbp, b.fbw, b.fpsm, B.x0, B.y0, B.x1, B.y1, Pc);
+     pages_of(b.zbp, b.fbw, b.zpsm, B.x0, B.y0, B.x1, B.y1, Pz);
++    const std::uint64_t pongs_before = LV.st.by_painter;
+     write_back(Pc, LV.st.by_painter);
+     if (b.zte) write_back(Pz, LV.st.by_painter);
++    if (LV.st.by_painter != pongs_before) {  // this painter batch made the card write its picture back (see aff)
++        aff::Pic &pic = aff::g_pics[b.fbp];
++        pic.pong += static_cast<std::uint32_t>(LV.st.by_painter - pongs_before);
++        pic.pong_all += LV.st.by_painter - pongs_before;
++    }
+     for (auto &up : LV.targets) {
+         Tgt &t = *up;
+         if ((t.pages & Pc).any()) {
+@@ -3973,6 +4131,7 @@
+ }
+ 
+ bool live_display(const LiveDisplay &d, const std::uint32_t *params, std::uint32_t count) {
++    aff::frame_end();
+     using namespace live;
+     if (!LV.on || d.overlay || (d.psm != 0 && d.psm != 1) || !d.width || !d.height) return false;
+     Tm tm(8);
+@@ -4325,7 +4484,7 @@
+     Context &c = *g_gpu.ctx;
+     WGPUComputePassEncoder cp = pass;
+     const auto open = [&] {
+-        if (!cp) cp = memlog::begin_compute(enc, nullptr);
++        if (!cp) cp = memlog::begin_compute(enc, nullptr, true);
+     };
+     const auto close = [&] {
+         if (cp) {
+@@ -4351,6 +4510,10 @@
+         case LOp::StoreZ:
+         case LOp::Display: {
+             open();
++            if (op.kind != LOp::Display) {
++                aff::Pic &ap = aff::g_pics[op.g->fbp];
++                ++ap.syncs, ++ap.fr_ops;
++            }
+             const std::uint32_t offset = op.param * 256u;
+             wgpuComputePassEncoderSetPipeline(cp, op.kind == LOp::Load ? g_gpu.load : op.kind == LOp::Store ? g_gpu.store : op.kind == LOp::StoreZ ? g_gpu.store_z : g_gpu.display);
+             wgpuComputePassEncoderSetBindGroup(cp, 0, LV.group, 1, &offset);
+@@ -4360,6 +4523,10 @@
+         }
+         case LOp::LoadZ: {
+             close();
++            {
++                aff::Pic &ap = aff::g_pics[op.g->fbp];
++                ++ap.syncs, ++ap.fr_ops;
++            }
+             // the setup record that holds the depth buffer's format words is the first word of this op's parameters
+             const float vv[4] = {static_cast<float>(op.g->w), static_cast<float>(op.g->h), static_cast<float>(LV.params[op.param][0] / kHwSetup), 0.0f};
+             WGPUBuffer vb = make_buffer(c, 16, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst));
+@@ -4373,7 +4540,7 @@
+             depth.depthStoreOp = WGPUStoreOp_Store;
+             WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+             rd.depthStencilAttachment = &depth;
+-            WGPURenderPassEncoder rp = memlog::begin_render(enc, &rd);
++            WGPURenderPassEncoder rp = memlog::begin_render(enc, &rd, true);
+             wgpuRenderPassEncoderSetPipeline(rp, LV.load_z);
+             wgpuRenderPassEncoderSetBindGroup(rp, 0, grp, 0, nullptr);
+             wgpuRenderPassEncoderSetScissorRect(rp, op.rect[0], op.rect[1], op.rect[2], op.rect[3]);
+@@ -4396,6 +4563,10 @@
+         case LOp::Draw: {
+             close();
+             Gen &g = *op.g;
++            {
++                aff::Pic &ap = aff::g_pics[g.fbp];
++                ++ap.draw_passes, ++ap.fr_ops;
++            }
+             WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+             color.view = g.color_view;
+             color.loadOp = WGPULoadOp_Load;
+@@ -4408,7 +4579,7 @@
+             rd.colorAttachmentCount = 1;
+             rd.colorAttachments = &color;
+             rd.depthStencilAttachment = &depth;
+-            WGPURenderPassEncoder rp = memlog::begin_render(enc, &rd);
++            WGPURenderPassEncoder rp = memlog::begin_render(enc, &rd, true);
+             wgpuRenderPassEncoderSetVertexBuffer(rp, 0, LV.vbuf, 0, WGPU_WHOLE_SIZE);
+             wgpuRenderPassEncoderSetBindGroup(rp, 0, op.src ? src_group_of(g, *op.src) : render_group_of(g, nullptr), 0, nullptr);
+             // card batches that follow one another on one picture (nothing between them that writes back or loads) are drawn in one render pass
+@@ -4435,6 +4606,7 @@
+                     cur_bc = r.look.constant;
+                 }
+                 const auto draw = [&](bool depth_only, bool alpha_only, std::uint32_t first, std::uint32_t vertices) {
++                    if (g_probe == 5) return;  // PS2_GPU_HW_PROBE=5 (measuring aid, wrong picture): render passes without draws, the cost of the passes alone
+                     if (WGPURenderPipeline p = pipeline_for(r.look, depth_only, alpha_only)) {
+                         if (p != cur_pipe) wgpuRenderPassEncoderSetPipeline(rp, p), cur_pipe = p;
+                         wgpuRenderPassEncoderDraw(rp, vertices, 1, first, 0);
+@@ -4443,6 +4615,13 @@
+                 };
+                 const auto piece = [&](std::uint32_t first, std::uint32_t vertices) {
+                     if (r.look.alpha_two && !g_dual) draw(false, true, first, vertices);  // the alpha channel first (it only tests depth), then colour (which writes it)
++                    if (r.look.twice) {  // Build 21: the first half of Cs * Ad + Cd (colour only)
++                        if (WGPURenderPipeline p = pipeline_for(first_half(r.look), false, false)) {
++                            if (p != cur_pipe) wgpuRenderPassEncoderSetPipeline(rp, p), cur_pipe = p;
++                            wgpuRenderPassEncoderDraw(rp, vertices, 1, first, 0);
++                            ++LV.st.draws;
++                        }
++                    }
+                     draw(false, false, first, vertices);
+                     if (r.look.two_pass) draw(true, false, first, vertices);
+                 };
+@@ -4563,6 +4742,13 @@
+ 
+ void live_stats() {
+     using namespace live;
++    if (g_time) {
++        for (const auto &[fbp, p] : aff::g_pics)
++            if (p.routes)
++                std::fprintf(stderr, "[hw-live] picture fbp %u: %llu setups routed, %llu the card could not draw, %llu write-backs for painter batches, %llu card render passes, %llu loads/stores, drawn in %llu frames, %llu frames left to the painter (of %llu)\n", fbp,
++                             static_cast<unsigned long long>(p.routes), static_cast<unsigned long long>(p.refused_all), static_cast<unsigned long long>(p.pong_all), static_cast<unsigned long long>(p.draw_passes), static_cast<unsigned long long>(p.syncs), static_cast<unsigned long long>(p.frames), static_cast<unsigned long long>(p.banned_frames),
++                             static_cast<unsigned long long>(aff::g_frame));
++    }
+     if (!LV.on) return;
+     if (g_log) {
+         std::fprintf(stderr, "[hw-live] before a draw:");
+@@ -4589,6 +4775,7 @@
+     }
+     std::fprintf(stderr, "[hw-live] batches with fewer than %u shapes that went to the painter: %llu would have started a card stretch, %llu would have made the card write a picture back first\n", g_switch_min, static_cast<unsigned long long>(g_small_switch),
+                  static_cast<unsigned long long>(g_small_dirty));
++    if (g_time) std::fprintf(stderr, "[hw-live] triangles over a 16-bit depth's largest value (cut in two along it unless PS2_GPU_HW_ZCUT=0): %llu\n", static_cast<unsigned long long>(g_z_cut));
+     if (g_time) std::fprintf(stderr, "[hw-live] runs ended inside a batch by a change of: any %llu, scissor %llu, ztest %llu, zwrite %llu, alpha-test split %llu, blend %llu, mask/alpha %llu\n", static_cast<unsigned long long>(g_cut_why[0]), static_cast<unsigned long long>(g_cut_why[1]), static_cast<unsigned long long>(g_cut_why[2]), static_cast<unsigned long long>(g_cut_why[3]), static_cast<unsigned long long>(g_cut_why[4]), static_cast<unsigned long long>(g_cut_why[5]), static_cast<unsigned long long>(g_cut_why[6]));
+     std::fprintf(stderr, "[hw-live] independence: %llu runs (%llu shapes) checked pixel by pixel, %llu cuts (hash %016llx); %llu batches (%llu shapes) with a run over %u shapes that needed the check went to the painter\n", static_cast<unsigned long long>(g_checked_runs),
+                  static_cast<unsigned long long>(g_checked_shapes), static_cast<unsigned long long>(g_checked_cuts), static_cast<unsigned long long>(g_cut_hash), static_cast<unsigned long long>(g_heavy_batches), static_cast<unsigned long long>(g_heavy_shapes), g_indep_max);
+@@ -4604,6 +4791,7 @@
+                  static_cast<unsigned long long>(pal::n_loads_known), static_cast<unsigned long long>(pal::n_shapes_tried), static_cast<unsigned long long>(pal::n_shapes_pass));
+     for (const auto &kv : s.kinds) std::fprintf(stderr, "[hw-live] card draws %llu batches (%llu shapes): %s\n", static_cast<unsigned long long>(kv.second.first), static_cast<unsigned long long>(kv.second.second), kv.first.c_str());
+     for (const auto &kv : s.refused) std::fprintf(stderr, "[hw-live] painter keeps: %s (%llu setups)\n", kv.first.c_str(), static_cast<unsigned long long>(kv.second));
++    for (const auto &kv : g_painter_why) std::fprintf(stderr, "[hw-live] painter batches: %llu (%llu shapes): %s\n", static_cast<unsigned long long>(kv.second.first), static_cast<unsigned long long>(kv.second.second), kv.first.c_str());
+ }
+ 
+ std::uint64_t live_clock() {

@@ -1,0 +1,15 @@
+--- gs.wgsl
++++ gs.wgsl
+@@ -519,6 +519,12 @@
+     let at = prm(8u) + gid.y * w + gid.x;
+     if (at < arrayLength(&scratch)) {
+         scratch[at] = c;
++        // When requested, export the matching reversed-Z plane behind color.
++        let depthStart = prm(19u);
++        if (depthStart != 0u && depthStart + at < arrayLength(&scratch)) {
++            let raw = read_pixel(prm(21u), prm(20u), prm(1u), prm(3u) + gid.x, prm(4u) + sy);
++            scratch[depthStart + at] = bitcast<u32>(f32(raw & prm(22u)) * bitcast<f32>(prm(23u)));
++        }
+     }
+ }
+ 

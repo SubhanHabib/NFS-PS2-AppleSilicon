@@ -1,6 +1,7 @@
 #if os(iOS) && HP2_NATIVE
 import GameController
 import SwiftUI
+import RecompLauncherUI
 import RecompGamepadUI
 import RecompGamepadCore
 import UIKit
@@ -74,6 +75,55 @@ struct MobileGame: View {
     @Environment(\.scenePhase) private var phase
     @StateObject private var hardware = HardwarePad()
     @State private var menu = false
+    @AppStorage("internalScale") private var scale = 2
+    @AppStorage("temporalUpscaling") private var metalFX = true
+    @AppStorage("ps2Output") private var output = 0
+    @AppStorage("ps2SixtyHz") private var sixty = false
+    @AppStorage(PerformanceStats.settingKey) private var showStats = false
+    // NFS_PERF_STATS=1 (tests): show the stats without changing the saved setting.
+    private static let forceStats = ProcessInfo.processInfo.environment["NFS_PERF_STATS"] == "1"
+    private var scaleText: String {
+        let now = RetailOutput.renderName(scale)
+        let running = RetailOutput.activeScale
+        return running > 0 && running != scale ? now + " · after the app restarts (now \(running)×)" : now
+    }
+    private func next(_ list: [Int], after value: Int) -> Int { list[((list.firstIndex(of: value) ?? -1) + 1) % list.count] }
+    // The Picture choices in the game menu. The test plan below uses the same three.
+    private func nextScale() { scale = next(RetailOutput.renderChoices, after: scale) }
+    private func toggleMetalFX() { if DiscSpatialScaler.supported { metalFX.toggle() } }
+    private func nextOutput() { output = next(RetailOutput.outputChoices, after: output) }
+    // 60 Hz: only for a Europe disc with a known 60 Hz mode. Saved now, used from the next game start.
+    private var sixtyDisc: Bool { player.current.map { RetailOutput.sixtyHzDisc($0.serial) } ?? false }
+    private var sixtyText: String {
+        let now = sixty ? "On (60 a second, like the USA game)" : "Off (50 a second, as the disc)"
+        return sixty != RetailOutput.activeSixty ? now + " · from the next game start" : now
+    }
+    // Test only: NFS_PS2_TEST_MENU="SECONDS:STEP,..." works the game menu at those seconds after the game shows.
+    // Steps: open, close, scale, metalfx, output, sixty, reset (2x, MetalFX on, full screen, 60 Hz off). Each is logged as
+    // "[menu-test]" so a screen capture can follow it.
+    private func runMenuTest() async {
+        guard let plan = ProcessInfo.processInfo.environment["NFS_PS2_TEST_MENU"] else { return }
+        let start = Date()
+        for item in plan.split(separator: ",") {
+            let parts = item.split(separator: ":")
+            guard parts.count == 2, let at = Double(parts[0]) else { continue }
+            let wait = at - Date().timeIntervalSince(start)
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            switch parts[1] {
+            case "open": menu = true
+            case "close": menu = false
+            case "scale": nextScale()
+            case "metalfx": toggleMetalFX()
+            case "output": nextOutput()
+            case "sixty": sixty.toggle()
+            case "reset": scale = 2; metalFX = true; output = 0; sixty = false
+            default: continue
+            }
+            NSLog("[menu-test] t=%.1f step=%@ menu=%d render=%d metalfx=%d output=%d running=%d sixty=%d sixty-running=%d",
+                  Date().timeIntervalSince(start), String(parts[1]), menu ? 1 : 0, scale, metalFX ? 1 : 0, output,
+                  RetailOutput.activeScale, sixty ? 1 : 0, RetailOutput.activeSixty ? 1 : 0)
+        }
+    }
     private func hideTouchControls(separate: Bool) -> Bool {
         switch ProcessInfo.processInfo.environment["TOUCH_PAD"] {
         case "0": return true
@@ -83,6 +133,10 @@ struct MobileGame: View {
     }
 
     private func connect() { hardware.attach { menu = true } }
+    // Hold the game (and its sound and drawing) while the menu is open or the app is not in front.
+    // Pass the new values: inside onChange the view's own properties can still hold the old ones,
+    // which left the game paused at launch when the scene became active.
+    private func holdGuest(menu: Bool, phase: ScenePhase) { RetailOutput.shared.setPaused(menu || phase != .active) }
 
     var body: some View {
         ZStack {
@@ -109,22 +163,49 @@ struct MobileGame: View {
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onAppear {
+            // A game controller does not count as touching the screen: keep the device awake while playing.
+            UIApplication.shared.isIdleTimerDisabled = true
             if UIDevice.current.userInterfaceIdiom == .pad { GameOrientation.set(.landscape) }
             connect()
         }
+        .task { await runMenuTest() }
         .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
             hardware.detach()
             GameOrientation.set(.all)
         }
         .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in connect() }
         .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in connect() }
-        .onChange(of: phase) { hardware.suspended = $0 != .active || menu }
-        .onChange(of: menu) { hardware.suspended = $0 || phase != .active }
-        .alert(player.current?.title ?? "Hot Pursuit 2",isPresented: $menu) {
-            Button("Return to game",role:.cancel) {}
-            Button("Library") { player.back() }
-        } message: {
-            if !player.message.isEmpty { Text(player.message) }
+        // Belt and braces: when the app is truly in front, the game runs unless the menu is open.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            hardware.suspended = menu; holdGuest(menu: menu, phase: .active)
+        }
+        .onChange(of: phase) { hardware.suspended = $0 != .active || menu; holdGuest(menu: menu, phase: $0) }
+        .onChange(of: menu) { hardware.suspended = $0 || phase != .active; holdGuest(menu: $0, phase: phase) }
+        .overlay {
+            if showStats || Self.forceStats { PerformanceStats().allowsHitTesting(false) }
+        }
+        .overlay {
+            if menu {
+                ConsoleLauncher(.ps2, title: player.current?.title ?? "Game", items: [
+                    LauncherItem("resume", "Return to game", icon: "play.fill") { menu = false },
+                    LauncherItem("scale", "Render resolution", detail: scaleText, icon: "arrow.up.left.and.arrow.down.right") {
+                        nextScale()
+                    },
+                    LauncherItem("metalfx", "MetalFX", detail: DiscSpatialScaler.supported ? (metalFX ? "Spatial" : "Off") : "Not on this device",
+                                 icon: "wand.and.stars") { toggleMetalFX() }
+                ] + (DiscSpatialScaler.supported && metalFX ? [
+                    LauncherItem("output", "Output resolution", detail: RetailOutput.outputName(output), icon: "display") {
+                        nextOutput()
+                    }
+                ] : []) + (sixtyDisc ? [
+                    LauncherItem("sixty", "60 Hz", detail: sixtyText, icon: "speedometer") { sixty.toggle() }
+                ] : []) + [
+                    LauncherItem("stats", "Performance stats", detail: showStats ? "On (top-left corner)" : "Off",
+                                 icon: "chart.bar.xaxis") { showStats.toggle() },
+                    LauncherItem("library", "Library", icon: "rectangle.stack") { menu = false; player.back() }
+                ], message: player.message, menu: true)
+            }
         }
     }
 }

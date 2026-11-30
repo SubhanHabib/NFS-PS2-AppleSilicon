@@ -1,0 +1,174 @@
+--- queue.cpp
++++ queue.cpp
+@@ -21,11 +21,36 @@
+ #define NOMINMAX
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
++#elif defined(__APPLE__)
++#include <os/os_sync_wait_on_address.h>
++#include <thread>
+ #else
+ #include <chrono>
+ #include <thread>
+ #endif
+ 
++#if defined(__APPLE__)
++#include <dlfcn.h>
++#include <mach/mach_time.h>
++// NFS PS2 Build 19: time spent in each blocking wait, kept per waiting call site, for the PS2CPU log (nfs_wait_stats below).
++namespace nfs_wait {
++struct Site { std::atomic<const void *> at{nullptr}; std::atomic<std::uint64_t> n{0}, ticks{0}; };
++inline Site g_sites[24];
++inline void note(const void *at, std::uint64_t ticks) {
++    for (Site &s : g_sites) {
++        const void *cur = s.at.load(std::memory_order_acquire);
++        if (!cur && s.at.compare_exchange_strong(cur, at)) cur = at;
++        if (cur == at) { s.n.fetch_add(1, std::memory_order_relaxed); s.ticks.fetch_add(ticks, std::memory_order_relaxed); return; }
++    }
++}
++}
++#define NFS_WAIT_BEGIN const std::uint64_t nfs_t0 = mach_absolute_time();
++#define NFS_WAIT_END(site) nfs_wait::note((site), mach_absolute_time() - nfs_t0);
++#else
++#define NFS_WAIT_BEGIN
++#define NFS_WAIT_END(site)
++#endif
++
+ namespace ps2::gs::queue {
+ 
+ namespace {
+@@ -66,6 +91,42 @@
+ }
+ 
+ void futex_wake(std::atomic<std::uint32_t> &word) { WakeByAddressAll(&word); }
++#elif defined(__APPLE__)
++// Apple: sleep on the word itself until another thread changes it (iOS 17.4, macOS 14.4). Without this an idle
++// drawing or vector-unit thread woke every millisecond to look for work. NFS_PS2_POLL=1 restores the polling for A/B runs.
++bool kernel_wait() {
++    static const bool on = [] {
++        const char *poll = std::getenv("NFS_PS2_POLL");
++        if (poll && std::atoi(poll) != 0) return false;
++        if (__builtin_available(iOS 17.4, macOS 14.4, *)) return true;
++        return false;
++    }();
++    return on;
++}
++
++void futex_wait(std::atomic<std::uint32_t> &word, std::uint32_t seen, int timeout_ms) {
++    if (__builtin_available(iOS 17.4, macOS 14.4, *)) {
++        if (kernel_wait()) {
++            void *address = reinterpret_cast<void *>(&word);
++            if (timeout_ms < 0) os_sync_wait_on_address(address, seen, sizeof seen, OS_SYNC_WAIT_ON_ADDRESS_NONE);
++            else os_sync_wait_on_address_with_timeout(address, seen, sizeof seen, OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME,
++                                                      static_cast<std::uint64_t>(timeout_ms) * 1000000ull);
++            return;
++        }
++    }
++    if (timeout_ms < 0) word.wait(seen);
++    else std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
++}
++
++void futex_wake(std::atomic<std::uint32_t> &word) {
++    if (__builtin_available(iOS 17.4, macOS 14.4, *)) {
++        if (kernel_wait()) {
++            os_sync_wake_by_address_all(reinterpret_cast<void *>(&word), sizeof(std::uint32_t), OS_SYNC_WAKE_BY_ADDRESS_NONE);
++            return;
++        }
++    }
++    word.notify_all();
++}
+ #endif
+ 
+ }
+@@ -80,6 +141,10 @@
+ void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen) {
+ #ifdef __EMSCRIPTEN__
+     emscripten_futex_wait(&value, seen, INFINITY);
++#elif defined(__APPLE__)
++    NFS_WAIT_BEGIN
++    futex_wait(value, seen, -1);
++    NFS_WAIT_END(__builtin_return_address(0))
+ #elif defined(__linux__) || defined(_WIN32)
+     futex_wait(value, seen, -1);
+ #else
+@@ -90,7 +155,7 @@
+ void notify(std::atomic<std::uint32_t> &value) {
+ #ifdef __EMSCRIPTEN__
+     emscripten_futex_wake(&value, INT_MAX);
+-#elif defined(__linux__) || defined(_WIN32)
++#elif defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
+     futex_wake(value);
+ #else
+     value.notify_all();
+@@ -186,6 +251,7 @@
+ void Ring::wait_for_space(std::uint64_t until_tail) {
+     if (write_ != published_) publish();
+     const std::uint64_t t0 = qs_on() ? now_us() : 0;
++    NFS_WAIT_BEGIN
+     for (;;) {
+         const std::uint32_t seen = freed_.load(std::memory_order_acquire);
+         producer_waiting_.store(1, std::memory_order_seq_cst);
+@@ -195,12 +261,16 @@
+         emscripten_futex_wait(&freed_, seen, 1.0);
+ #elif defined(__linux__) || defined(_WIN32)
+         futex_wait(freed_, seen, 1);
++#elif defined(__APPLE__)
++        if (kernel_wait()) futex_wait(freed_, seen, 1);
++        else std::this_thread::sleep_for(std::chrono::microseconds(100));
+ #else
+         (void)seen;
+         std::this_thread::sleep_for(std::chrono::microseconds(100));
+ #endif
+     }
+     producer_waiting_.store(0, std::memory_order_relaxed);
++    NFS_WAIT_END(reinterpret_cast<const void *>(this == &g_render ? 1 : 2))
+     if (qs_on()) { QStats &q = g_qs[this == &g_render ? 0 : 1]; q.full_waits.fetch_add(1); q.full_us.fetch_add(now_us() - t0); }
+ }
+ 
+@@ -311,6 +381,9 @@
+     } else {
+         futex_wait(posted_, seen, timeout_ms);
+     }
++#elif defined(__APPLE__)
++    if (kernel_wait()) futex_wait(posted_, seen, timeout_ms);
++    else std::this_thread::sleep_for(std::chrono::milliseconds(std::min(timeout_ms, 1)));
+ #else
+     (void)seen;
+     std::this_thread::sleep_for(std::chrono::milliseconds(std::min(timeout_ms, 1)));
+@@ -340,3 +413,36 @@
+ }
+ 
+ }  // namespace ps2::hitch
++
++#if defined(__APPLE__)
++// Waits since the last call, per second, one entry per call site: " wait[name]=count/ms". "render_full" and "vu_full" are a producer waiting
++// for room in that ring; other names are the function that waited (with its offset in the app for atos). One caller (the log).
++extern "C" int nfs_wait_stats(char *out, int cap, double seconds) {
++    if (!(seconds > 0)) seconds = 1;
++    static std::uint64_t last_n[24], last_t[24];
++    static mach_timebase_info_data_t tb;
++    if (!tb.denom) mach_timebase_info(&tb);
++    int used = 0;
++    if (cap > 0) out[0] = 0;
++    for (int i = 0; i < 24 && used < cap; ++i) {
++        const void *at = nfs_wait::g_sites[i].at.load(std::memory_order_acquire);
++        if (!at) break;
++        const std::uint64_t n = nfs_wait::g_sites[i].n.load(), t = nfs_wait::g_sites[i].ticks.load();
++        const std::uint64_t dn = n - last_n[i], dt = t - last_t[i];
++        last_n[i] = n; last_t[i] = t;
++        if (!dn) continue;
++        const double ms = static_cast<double>(dt) * tb.numer / tb.denom / 1e6;
++        char name[96];
++        if (at == reinterpret_cast<const void *>(1)) std::snprintf(name, sizeof name, "render_full");
++        else if (at == reinterpret_cast<const void *>(2)) std::snprintf(name, sizeof name, "vu_full");
++        else {
++            Dl_info info{};
++            const char *sym = dladdr(at, &info) && info.dli_sname ? info.dli_sname : "?";
++            const std::uintptr_t off = info.dli_fbase ? reinterpret_cast<std::uintptr_t>(at) - reinterpret_cast<std::uintptr_t>(info.dli_fbase) : 0;
++            std::snprintf(name, sizeof name, "%.60s@0x%lx", sym, static_cast<unsigned long>(off));
++        }
++        used += std::snprintf(out + used, cap - used, " wait[%s]=%.0f/%.1f", name, dn / seconds, ms / seconds);
++    }
++    return used < cap ? used : (cap > 0 ? cap - 1 : 0);
++}
++#endif

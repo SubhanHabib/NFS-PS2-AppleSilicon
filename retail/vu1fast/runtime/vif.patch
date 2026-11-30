@@ -1,0 +1,51 @@
+--- a/runtime/src/vif.cpp	2026-11-24 19:44:43
++++ b/runtime/src/vif.cpp	2026-11-24 19:51:40
+@@ -17,7 +17,11 @@
+ 
+ #if defined(__SSE4_1__)
+ #include <immintrin.h>
++#elif defined(__aarch64__)
++#include <arm_neon.h>  // vu1gpu: vif_neon.hpp
+ #endif
++
++#include "vifgif.hpp"  // vu1gpu: PS2_VIFGIF
+ 
+ namespace ps2::vif {
+ 
+@@ -383,6 +387,27 @@
+ 
+ constexpr const FastUnpack (*kFastUnpack[4])[4][2] = {kFastMode<0>, kFastMode<1>, kFastMode<2>, kFastMode<3>};
+ 
++// vu1gpu: the same fast forms with NEON (vu1fast/runtime/vif_neon.hpp, with its own neon::kFastUnpack), next to the plain loop
++// above. They are used unless PS2_VIFGIF=old (vifgif.hpp); then the plain loop runs, as before. unpack() asks on every UNPACK, so
++// the pick is kept in one pointer (a relaxed atomic: one plain load), made the first time.
++using FastModeTable = const FastUnpack[4][2];
++#if defined(__aarch64__) && !defined(__SSE4_1__)
++namespace neon {
++#include "vif_neon.hpp"
++}
++std::atomic<FastModeTable *const *> g_fast_unpack{nullptr};
++FastModeTable *const *vu1fast_unpack() {
++    FastModeTable *const *t = g_fast_unpack.load(std::memory_order_relaxed);
++    if (__builtin_expect(t == nullptr, 0)) {
++        t = vu1fast::vifgif_old() ? kFastUnpack : neon::kFastUnpack;
++        g_fast_unpack.store(t, std::memory_order_relaxed);
++    }
++    return t;
++}
++#else
++FastModeTable *const *vu1fast_unpack() { return kFastUnpack; }
++#endif
++
+ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
+     Unit &u = c.u;
+     const bool dry = c.dry;
+@@ -414,7 +439,7 @@
+     std::uint8_t *mem = dry ? g_dry_run : vu_data(unit);
+     const std::uint32_t wrap = vu_qwords(unit);
+     if (!masked && !(wl > cl) && !(vn == 3 && vl == 3)) {
+-        kFastUnpack[u.mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, reinterpret_cast<const std::uint8_t *>(data), num, u.row);
++        vu1fast_unpack()[u.mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, reinterpret_cast<const std::uint8_t *>(data), num, u.row);
+         u.num = 0;
+         return;
+     }

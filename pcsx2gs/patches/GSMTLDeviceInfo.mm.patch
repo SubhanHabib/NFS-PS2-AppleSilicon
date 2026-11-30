@@ -1,0 +1,22 @@
+--- a/GSMTLDeviceInfo.mm
++++ b/GSMTLDeviceInfo.mm
+@@ -1,7 +1,7 @@
+ // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
+ // SPDX-License-Identifier: GPL-3.0+
+ 
+-#include "GSMTLDeviceInfo.h"
++#include "GS/Renderers/Metal/GSMTLDeviceInfo.h"
+ #include "GS/GS.h"
+ #include "common/Console.h"
+ #include "common/Path.h"
+@@ -246,8 +246,10 @@
+ 		if ([dev supportsFamily:MTLGPUFamilyApple3])
+ 			return 16384;
+ 	}
++#if TARGET_OS_OSX
+ 	if ([dev supportsFeatureSet:MTLFeatureSet_macOS_GPUFamily1_v1])
+ 		return 16384;
++#endif
+ 	return 8192;
+ }
+ 

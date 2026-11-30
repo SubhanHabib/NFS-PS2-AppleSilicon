@@ -9,7 +9,7 @@ from prepare import external,run
 from pal_revisions import REVISIONS
 
 
-def launch(work,udid,disc,scenario,pad,captures,resume,relaunch,revision):
+def launch(work,udid,disc,scenario,pad,captures,resume,relaunch,revision,renderer=None,audio_log=None):
     sim=['xcrun','simctl']
     devices=json.loads(subprocess.check_output(sim+['list','devices','-j']))['devices']
     device=next(d for group in devices.values() for d in group if d['udid']==udid)
@@ -43,7 +43,16 @@ def launch(work,udid,disc,scenario,pad,captures,resume,relaunch,revision):
     if resume:
         shutil.copy2(resume,data/'Documents/input.state')
         env.update(SIMCTL_CHILD_NFS_PS2_TEST_RESUME='1',SIMCTL_CHILD_NFS_PS2_LONG_DRIVE='1')
-    subprocess.run(sim+['launch',udid,app],env=env,check=True)
+    launch_args = ['launch']
+    if renderer:
+        env['SIMCTL_CHILD_PS2_GS'] = renderer
+    if audio_log:
+        audio_log = audio_log.resolve()
+        if audio_log.exists():
+            raise ValueError('Choose a new file for the audio timing log')
+        env['SIMCTL_CHILD_NFS_PS2_AUDIO_TIMING'] = '1'
+        launch_args.append('--stderr='+str(audio_log))
+    subprocess.run(sim+launch_args+[udid,app],env=env,check=True)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
@@ -54,4 +63,6 @@ if __name__=='__main__':
     p.add_argument('--resume',type=Path,help='Resume an authentic private checkpoint for fault reproduction')
     p.add_argument('--relaunch-installed',action='store_true',help='Terminate and relaunch the existing installation')
     p.add_argument('--revision',choices=['hp2-us-v100',*(r[0] for r in REVISIONS.values())],default='hp2-us-v100')
-    a=p.parse_args();launch(a.work,a.udid,a.disc,a.case,a.pad,a.captures,a.resume,a.relaunch_installed,a.revision)
+    p.add_argument('--renderer',choices=['cpu','gpu'],help='Select the GS backend for a matched replay')
+    p.add_argument('--audio-timing-log',type=Path,help='Write guest audio production and playback rate to a new log')
+    a=p.parse_args();launch(a.work,a.udid,a.disc,a.case,a.pad,a.captures,a.resume,a.relaunch_installed,a.revision,a.renderer,a.audio_timing_log)

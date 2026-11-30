@@ -1,0 +1,54 @@
+--- a/GSDeviceMTL.h
++++ b/GSDeviceMTL.h
+@@ -15,12 +15,19 @@
+ #include "common/MRCHelpers.h"
+ #include "common/ReadbackSpinManager.h"
+ #include "GS/GS.h"
+-#include "GSMTLDeviceInfo.h"
+-#include "GSMTLSharedHeader.h"
++#include "GS/Renderers/Metal/GSMTLDeviceInfo.h"
++#include "GS/Renderers/Metal/GSMTLSharedHeader.h"
++#include <TargetConditionals.h>
++#if TARGET_OS_OSX
+ #include <AppKit/AppKit.h>
++#else
++#include <UIKit/UIKit.h>
++#endif
+ #include <Metal/Metal.h>
+ #include <QuartzCore/QuartzCore.h>
+ #include <atomic>
++#include <chrono>
++#include <vector>
+ #include <memory>
+ #include <mutex>
+ #include <unordered_map>
+@@ -224,7 +231,9 @@
+ 	MTLResourceOptions m_resource_options_shared_wc;
+ 
+ 	// Previously in MetalHostDisplay.
++#if TARGET_OS_OSX
+ 	MRCOwned<NSView*> m_view;
++#endif
+ 	MRCOwned<CAMetalLayer*> m_layer;
+ 	MRCOwned<id<CAMetalDrawable>> m_current_drawable;
+ 	MRCOwned<MTLRenderPassDescriptor*> m_pass_desc;
+@@ -276,6 +285,19 @@
+ 
+ 	MRCOwned<id<MTLFunction>> m_hw_vs[6 << 3];
+ 	std::unordered_map<PSSelector, MRCOwned<id<MTLFunction>>> m_hw_ps;
++
++	// pcsx2gs: HW pipelines made ahead on another thread (Glue.mm), from a list of keys seen before. A key missing from
++	// m_hw_pipeline is looked for here before it is compiled on the drawing thread. Pipelines still made while drawing are
++	// counted and timed, and their keys kept in order (m_drawn_keys) so the next run can make them ahead.
++	std::mutex m_ahead_mutex;
++	std::unordered_map<PipelineSelectorMTL, MRCOwned<id<MTLRenderPipelineState>>> m_ahead;
++	std::vector<PipelineSelectorMTL> m_drawn_keys;
++	u32 m_drawn_builds = 0, m_ahead_used = 0, m_key_mismatch = 0;
++	double m_drawn_build_ms = 0, m_drawn_build_most_ms = 0;
++	static void SetPSConstants(MTLFunctionConstantValues* fn, PSSelector pssel);
++	static u8 MTLVSKey(GSHWDrawConfig::VSSelector vssel);
++	MRCOwned<MTLRenderPipelineDescriptor*> HWPipelineDesc(const PipelineSelectorMTL& sel);
++	static NSString* HWPipelineName(const PipelineSelectorMTL& sel);
+ 	std::unordered_map<PipelineSelectorMTL, MRCOwned<id<MTLRenderPipelineState>>> m_hw_pipeline;
+ 
+ 	MRCOwned<MTLRenderPassDescriptor*> m_render_pass_desc[16];

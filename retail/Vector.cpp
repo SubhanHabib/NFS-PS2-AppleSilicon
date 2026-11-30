@@ -8,6 +8,7 @@
 #include "gs/gif.hpp"
 #include <cstdio>
 #include <unordered_map>
+#include "VU1Fast.h"  // vu1gpu: PS2_VU1=fast (VU1FAST_DEFAULT, off unless the build says otherwise)
 namespace ps2::vu {
 uint32_t g_trace_vu1_pc{};
 static Vu0Regs vu1;
@@ -18,13 +19,15 @@ static std::unordered_map<uint32_t,Cached> cache[2];
 static uint64_t key(int unit,uint32_t addr) {
     const auto mask=unit?16383u:4095u;
     const auto *code=unit?g_vu1_code:g_vu0_code;
+    if (fast::keys()) return fast::key(unit,code,mask,addr&mask);
     return program_key(code,reachable(code,mask,addr&mask),addr&mask);
 }
 void register_programs(const Program *p,uint32_t count) {
-    for (uint32_t i=0;i<count;i++) programs[p[i].unit][p[i].key]=p[i].function;
+    const ProgramFn *fast=fast::match(p,count);
+    for (uint32_t i=0;i<count;i++) programs[p[i].unit][p[i].key]=fast?fast[i]:p[i].function;
 }
-void clear_programs() { for (auto &table:programs) table.clear(); for (auto &table:cache) table.clear(); }
-void code_changed(int unit) { cache[unit].clear(); }
+void clear_programs() { for (auto &table:programs) table.clear(); for (auto &table:cache) table.clear(); fast::forget(0); fast::forget(1); }
+void code_changed(int unit) { cache[unit].clear(); fast::forget(unit); }
 void reset() { vu1={}; vu1.vf[0].w[3]=fp::kOne; vtop=itop1=0; code_changed(0); code_changed(1); }
 Vu0Regs &regs(int unit) { return unit?vu1:g_cpu.vu0; }
 uint32_t tpc(int unit) { return regs(unit).tpc; }
@@ -34,8 +37,7 @@ uint32_t itop(){ return itop1; }
 uint32_t itop(int unit){ return unit?itop1:vif::itop(0); }
 bool stopped(){ return halted(); }
 uint64_t vu0_key(uint32_t addr){ return key(0,addr); }
-void run(int unit,uint32_t address) {
-    auto addr=address&(unit?16383u:4095u);
+__attribute__((noinline)) static ProgramFn lookup(int unit,uint32_t addr) {
     auto &cached=cache[unit];
     auto it=cached.find(addr);
     if (it==cached.end()) {
@@ -47,11 +49,18 @@ void run(int unit,uint32_t address) {
         ++coverage.vuMisses;
         char detail[144];
         snprintf(detail,sizeof(detail),"VU%d native dispatch missed 0x%04X, hash %016llX",unit,addr,(unsigned long long)it->second.key);
-        halt(detail); return;
+        halt(detail); return nullptr;
     }
+    fast::remember(unit,addr,it->second.fn);  // vu1gpu: quick dispatch
+    return it->second.fn;
+}
+void run(int unit,uint32_t address) {
+    auto addr=address&(unit?16383u:4095u);
+    ProgramFn fn=fast::quick(unit,addr);  // vu1gpu: quick dispatch
+    if (!fn && !(fn=lookup(unit,addr))) return;
     if (unit) g_trace_vu1_pc=addr;
     ++coverage.vuCalls;
-    it->second.fn(regs(unit),unit?g_vu1_mem:g_vu0_mem);
+    fn(regs(unit),unit?g_vu1_mem:g_vu0_mem);
 }
 // A generated function may transfer to another precompiled microprogram.
 void interpret(int unit,uint32_t addr) { if (!halted()) run(unit,addr); }

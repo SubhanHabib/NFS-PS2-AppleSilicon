@@ -1,0 +1,815 @@
+--- gpu.cpp
++++ gpu.cpp
+@@ -1,3 +1,4 @@
++#include <bit>
+ #include "gpu.hpp"
+ #include "hwdraw.hpp"
+ #include "overlay.hpp"
+@@ -102,10 +103,35 @@
+ 
+ bool g_timestamps = false;
+ std::uint32_t g_vendor_id = 0;  // PCI vendor id of the chosen adapter (0x8086 Intel), 0 when unknown
+-WGPUQuerySet g_queries = nullptr;
+-WGPUBuffer g_query_resolve = nullptr, g_query_read = nullptr;
+-bool g_query_pending = false, g_query_ready = false;
++// Build 21: a measured submit times every pass it records (the card's render passes and loads as well as the painter's compute passes), not only one compute
++// pass; its GPU time is from the first pass's start to the last pass's end. A ring of kSpanSlots slots in one query set (Metal allows only a few sets),
++// so nearly every submit is measured: one slot measured only the submit after the last readback, and that leaned toward some submits (the card path
++// read 40 times its real time). A slot has kSpanQueries queries; passes past its room write only their end, into its last query.
++constexpr std::uint32_t kSpanQueries = 64;
++constexpr std::uint64_t kSpanBytes = kSpanQueries * 8;  // a slot's place in the resolve buffer (a multiple of 256)
++WGPUQuerySet g_span_set = nullptr;
++WGPUBuffer g_span_resolve = nullptr;
++bool g_span_on = false;
++std::uint32_t g_span_passes = 0;
++WGPUPassTimestampWrites g_span_writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+ std::uint64_t g_measured_ns = 0, g_measured = 0, g_total_passes = 0;
++constexpr int kSpanSlots = 64;
++struct SpanSlot {
++    WGPUBuffer read = nullptr;
++    std::atomic<bool> pending{false}, ready{false}, failed{false};
++    std::uint32_t passes = 0;
++    std::uint8_t kinds[kSpanQueries / 2] = {};
++    std::uint64_t seq = 0;
++    std::uint64_t floor = 0;  // the largest stamp read from this set so far: a query at or below it is stale (its pass wrote nothing this time)
++};
++SpanSlot g_slots[kSpanSlots];
++int g_span_slot = -1;                    // the set of the submit being recorded, -1 when it is not measured
++std::uint64_t g_span_seq = 0, g_span_next = 0;  // submit numbers: given to measured submits, the next one to read (they are read in order)
++std::uint64_t g_busy_end = 0;            // the end of the last measured submit read: the next one's time starts no earlier (the card overlaps them)
++std::uint64_t g_unmeasured = 0;
++std::uint8_t g_span_kinds[kSpanQueries / 2] = {};  // the kind of each timed pass of the submit being recorded (pass_timestamps)
++double g_kind_ms[3] = {};                           // PS2_GPU_SPAN_KINDS=1: GPU time by pass kind (sum of pass lengths, overlap counted twice)
++std::uint64_t g_kind_passes[3] = {};          // submits without a free set (their time is the average)
+ WGPUDevice g_device = nullptr;
+ WGPUQueue g_queue = nullptr;
+ WGPUBuffer g_vram = nullptr, g_tables = nullptr, g_params = nullptr, g_data = nullptr, g_clut = nullptr, g_scratch = nullptr, g_readback = nullptr, g_decoded = nullptr;
+@@ -422,7 +448,8 @@
+     WGPUTexture texture = nullptr;  // present this surface texture after the submit (with its view)
+     WGPUTextureView view = nullptr;
+     WGPUBuffer data = nullptr, params = nullptr;
+-    bool measure = false, writes = false;  // writes: the job writes the arena, shape and parameter records first
++    int measure = -1;                      // the time-stamp set to read back after the submit, -1 for none
++    bool writes = false;                   // writes: the job writes the arena, shape and parameter records first
+     bool blit = false;                     // and before them present()'s picture parameters
+     std::uint32_t blit_words[8] = {};
+     Arena arena;
+@@ -649,6 +676,82 @@
+     return true;
+ }
+ 
++struct AxisBlock { unsigned cell, bits; };
++
++// All coordinates in [lo, hi] are conservative texture taps. For clamp and
++// wrap, whole runs can be represented by one mask per eight-column cell.
++unsigned cell_mask(unsigned base, unsigned lo, unsigned hi) {
++    return (255u << (std::max(base, lo) - base)) & (255u >> (7 - (std::min(base + 7, hi) - base)));
++}
++
++int axis_blocks(unsigned mode, int lo, int hi, int size, unsigned minv, unsigned maxv, AxisBlock *out) {
++    if (hi < lo || hi - lo >= 32 || (mode == 2 && maxv < minv)) return 0;
++    int used = 0;
++    auto append = [&](unsigned cell, unsigned bits) {
++        for (int i = 0; i < used; ++i)
++            if (out[i].cell == cell) { out[i].bits |= bits; return; }
++        out[used++] = {cell, bits};
++    };
++    auto run = [&](unsigned a, unsigned b) {
++        for (unsigned i = a & ~7u; i <= b; i += 8) append(i >> 3, cell_mask(i, a, b));
++    };
++    if (mode == 0) {
++        const int mask = size - 1;
++        if (hi - lo + 1 >= size) run(0, mask);
++        else if ((lo & mask) <= (hi & mask)) run(lo & mask, hi & mask);
++        else { run(lo & mask, mask); run(0, hi & mask); }
++    } else if (mode == 3) {
++        for (int t = lo; t <= hi; ++t) {
++            unsigned coord = (static_cast<unsigned>(t) & minv) | maxv;
++            append(coord >> 3, 1u << (coord & 7));
++        }
++    } else {
++        const int a = mode == 1 ? 0 : static_cast<int>(minv);
++        const int b = mode == 1 ? size - 1 : static_cast<int>(maxv);
++        run(std::clamp(lo, a, b), std::clamp(hi, a, b));
++    }
++    return used;
++}
++
++struct WordMasks {
++    std::uint64_t columns[256]{}, rows[256]{};
++    explicit WordMasks(const std::uint32_t *format) {
++        for (unsigned y = 0; y < 8; ++y)
++            for (unsigned x = 0; x < 8; ++x) {
++                const auto bit = 1ull << (word_at(format, x, y) & 63u);
++                columns[1u << x] |= bit;
++                rows[1u << y] |= bit;
++            }
++        for (unsigned m = 1; m < 256; ++m) {
++            columns[m] |= columns[m & (m - 1)] | columns[m & -m];
++            rows[m] |= rows[m & (m - 1)] | rows[m & -m];
++        }
++    }
++};
++
++const WordMasks &color_masks(const std::uint32_t *format) {
++    static const WordMasks masks(format);
++    return masks;
++}
++
++template <class Visit>
++bool sprite_blocks(const std::uint32_t *rec, const std::uint32_t *setup, int minx, int miny, int maxx, int maxy, Visit visit) {
++    if (setup[14] != PSMCT32 && setup[14] != PSMCT24)
++        return sprite_reads(rec, setup, minx, miny, maxx, maxy, [&](unsigned w) { visit(w >> 6, 1ull << (w & 63)); });
++    int lo[2], hi[2];
++    if (g_swizzle.empty() || !sprite_taps(rec, setup, minx, miny, maxx, maxy, lo, hi)) return false;
++    AxisBlock bx[32], by[32];
++    const auto nx = axis_blocks((setup[7] >> 24) & 3u, lo[0], hi[0], 1 << (setup[15] & 255), setup[18] & 65535, setup[18] >> 16, bx);
++    const auto ny = axis_blocks((setup[7] >> 26) & 3u, lo[1], hi[1], 1 << (setup[15] >> 8), setup[19] & 65535, setup[19] >> 16, by);
++    if (!nx || !ny) return false;
++    const auto *format = setup + 25;
++    const auto &m = color_masks(format);
++    for (int j = 0; j < ny; ++j)
++        for (int i = 0; i < nx; ++i)
++            visit(word_at(format, bx[i].cell * 8, by[j].cell * 8) >> 6, m.columns[bx[i].bits] & m.rows[by[j].bits]);
++    return true;
++}
++
+ // A textured sprite whose draw program reads (u & MINU) | MAXU on an axis: the range its reads span is not the range of its corners.
+ bool region_repeat(const std::uint32_t *setup) { return (setup[0] & 2u) && ((((setup[7] >> 24) & 3u) == 3u) || (((setup[7] >> 26) & 3u) == 3u)); }
+ 
+@@ -673,6 +776,20 @@
+     const std::uint32_t x0 = rec[2] & 0xFFFFu, y0 = rec[2] >> 16, x1 = rec[3] & 0xFFFFu, y1 = rec[3] >> 16;
+     if (x1 < x0 || y1 < y0 || static_cast<std::uint64_t>(x1 - x0 + 1) * (y1 - y0 + 1) > kExactPixels) return false;
+     Exact &e = g_exact;
++    if (fpsm == PSMCT32 || fpsm == PSMCT24) {
++        const auto *format = setup + 30;
++        const auto &m = color_masks(format);
++        for (auto y = y0 & ~7u; y <= y1; y += 8) {
++            const auto rows = cell_mask(y, y0, y1);
++            for (auto x = x0 & ~7u; x <= x1; x += 8) {
++                const auto cols = cell_mask(x, x0, x1);
++                const auto block = word_at(format, x, y) >> 6;
++                if (!e.written[block]) e.dirty.push_back(block);
++                e.written[block] |= m.columns[cols] & m.rows[rows];
++            }
++        }
++        return true;
++    }
+     for (std::uint32_t y = y0; y <= y1; ++y)
+         for (std::uint32_t x = x0; x <= x1; ++x) {
+             const std::uint32_t word = word_at(setup + 30, x, y);
+@@ -738,10 +855,10 @@
+     }
+     bool shared = false;
+     std::uint32_t first = ~0u, last = 0;
+-    if (e.state != 1 || !sprite_reads(rec, setup, minx, miny, maxx, maxy, [&](std::uint32_t word) {
+-            shared = shared || (e.written[word >> 6] >> (word & 63u)) & 1u;
+-            first = std::min(first, word);
+-            last = std::max(last, word);
++    if (e.state != 1 || !sprite_blocks(rec, setup, minx, miny, maxx, maxy, [&](unsigned block, std::uint64_t mask) {
++            shared |= (e.written[block] & mask) != 0;
++            first = std::min(first, block * 64 + static_cast<unsigned>(std::countr_zero(mask)));
++            last = std::max(last, block * 64 + 63 - static_cast<unsigned>(std::countl_zero(mask)));
+         })) {
+         ++e.refused;
+         return false;
+@@ -1092,6 +1209,31 @@
+     });
+ }
+ 
++// Build 20: true when the upload `rec` of bytes numbered `content` would leave every block it writes as it is: it writes only whole blocks of a
++// format that keeps no bits of the old words, and each block already has the number id_upload would give it (the same bytes went to the same place
++// in the same pieces, and nothing was written there since).
++bool upload_same(const std::uint32_t *rec, std::uint64_t content) {
++    const std::uint32_t rrw = rec[5], done = rec[6], pixels = rec[7], psm = rec[2];
++    if (!rrw || !pixels) return false;
++    const std::uint32_t x0 = rec[3], x1 = rec[3] + rrw - 1, y0 = rec[4] + done / rrw, y1 = rec[4] + (done + pixels - 1) / rrw;
++    if (x1 > 2047 || y1 > 2047) return false;
++    if (psm == 0x01 || psm == 0x31 || psm == 0x1B || psm == 0x24 || psm == 0x2C) return false;
++    const std::uint32_t full0 = rec[4] + (done + rrw - 1) / rrw, full_end = rec[4] + (done + pixels) / rrw;
++    std::uint64_t chunk = mix64(content, 0x0B10Cull);
++    for (int k : {0, 1, 2, 3, 4, 5, 6, 7, 9}) chunk = mix64(chunk, rec[k]);
++    chunk = mix64(chunk, rec[10] & 0x7FFFFFFFu);
++    std::uint32_t f[5];
++    fmt_words(psm, rec[0], rec[1], f);
++    bool same = true;
++    for_cells(f, x0, y0, x1, y1, [&](std::uint32_t b, std::uint32_t cx0, std::uint32_t cy0, std::uint32_t cx1, std::uint32_t cy1) {
++        if (!same) return;
++        if (!(cx0 >= x0 && cx1 <= x1 && cy0 >= full0 && cy1 < full_end)) { same = false; return; }
++        bool drawn = false;
++        if (block_id(b, drawn) != (mix64(chunk, b) | 1)) same = false;
++    });
++    return same;
++}
++
+ std::uint64_t bytes_id(const std::uint8_t *p, std::size_t n) {
+     std::uint64_t h = mix64(0xB17E5ull, n), v;
+     std::size_t i = 0;
+@@ -1105,7 +1247,7 @@
+ }
+ 
+ // A palette load (`rec` as load_clut builds it: from slot, to slot, cbp, cpsm, csm, csa, 8-bit, cbw, cou, cov), as the load program in gs.wgsl does it.
+-void id_clut(const std::uint32_t *rec) {
++std::array<std::uint64_t, 32> clut_ids(const std::uint32_t *rec) {
+     const std::uint32_t cpsm = rec[3], csm = rec[4], csa = rec[5], entries = rec[6] ? 256u : 16u;
+     std::uint64_t h = 0xC1u;
+     for (int k = 2; k < 10; ++k) h = mix64(h, rec[k]);
+@@ -1125,8 +1267,10 @@
+     else if (entries == 256)
+         for (std::uint32_t g = 0; g < 16; ++g) next[g] = mix64(h, g);
+     else next[csa & 15u] = h;
+-    g_id.slot[rec[1] % kClutSlots] = next;
++    return next;
+ }
++
++void id_clut(const std::uint32_t *rec) { g_id.slot[rec[1] % kClutSlots] = clut_ids(rec); }
+ 
+ // The palette groups a set-up's texture reads (convert in gs.wgsl): 0 to 255 for 8-bit indices, the 16 entries at CSA for 4-bit ones.
+ std::uint64_t palette_id(const std::uint32_t *w) {
+@@ -1672,17 +1816,52 @@
+         for (const Range &t : g_batch_reads)
+             if (t.overlaps(r.lo, r.hi)) return true;
+     return false;
++}
++
++// Build 20: the 256-byte blocks of graphics memory an upload writes (whole rows of its rectangle, a superset), stamped into `mark`; false (and
++// nothing certain) when one already holds `stamp`, or the rectangle wraps. Two uploads whose byte ranges overlap but whose blocks do not (a palette
++// and a texture of another format in the same pages) write no common word, so they can go in one dispatch.
++std::uint64_t g_upload_merged = 0;
++bool mark_upload_blocks(const PreOp &op, std::vector<std::uint32_t> &mark, std::uint32_t stamp, bool check) {
++    if (op.x1 > 2047 || op.y1 > 2047) return false;
++    std::uint32_t f[5];
++    fmt_words(op.rec[2], op.rec[0], op.rec[1], f);
++    bool clear = true;
++    if (check)
++        for_cells(f, op.x0, op.y0, op.x1, op.y1, [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
++            if (mark[b & 16383u] == stamp) clear = false;
++        });
++    if (!clear) return false;
++    for_cells(f, op.x0, op.y0, op.x1, op.y1, [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { mark[b & 16383u] = stamp; });
++    return true;
+ }
+ 
+ void emit_pre() {
++    static const bool merge = [] { const char *v = std::getenv("NFS_PS2_UPLOAD_MERGE"); return !v || std::atoi(v) != 0; }();
++    static std::vector<std::uint32_t> mark(16384, 0);
++    static std::uint32_t stamp = 0;
+     std::size_t i = 0;
+     while (i < g_pre.size()) {
+         const bool clut = g_pre[i].clut;
+         std::size_t j = i + 1;
++        bool blocks_ok = false;  // the group's blocks are stamped with `stamp`
++        if (merge && !clut && !g_live && !hwcache::g_on) {
++            if (++stamp == 0) { std::fill(mark.begin(), mark.end(), 0u); stamp = 1; }
++            blocks_ok = mark_upload_blocks(g_pre[i], mark, stamp, false);
++        }
+         while (j < g_pre.size() && g_pre[j].clut == clut) {
+             bool overlap = false;
+             if (!clut)
+                 for (std::size_t k = i; k < j && !overlap; ++k) overlap = uploads_overlap(g_pre[k], g_pre[j]);
++            if (blocks_ok) {
++                const bool coarse = overlap;
++                if (!mark_upload_blocks(g_pre[j], mark, stamp, coarse)) {
++                    if (!coarse) blocks_ok = false;  // a wrapping upload joined on the old test: stop using blocks for this group
++                } else if (coarse) {
++                    overlap = false;
++                    ++g_upload_merged;
++                }
++            }
+             if (overlap) break;
+             ++j;
+         }
+@@ -1730,6 +1909,8 @@
+ 
+ void submit(WGPUTextureView present_view);
+ 
++std::uint64_t g_upload_asked = 0, g_upload_skipped = 0;  // Build 20: uploads looked at and skipped (see queue_upload)
++
+ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uint32_t lead_bits) {
+     Image &im = g_image;
+     const std::uint64_t bits = static_cast<std::uint64_t>(size) * 8;
+@@ -1757,6 +1938,20 @@
+         if (cached) source = 0x80000000u;
+         if (g_cache_seen.size() > 65536) g_cache_seen.clear();
+     }
++    // Build 20: an upload that writes the same bytes the blocks already hold (Most Wanted sends some textures again every frame) is skipped;
++    // a pending batch that draws into its memory must run first, so then it is not. NFS_PS2_UPLOAD_SKIP=0 turns it off.
++    static const bool skip_same = [] { const char *v = std::getenv("NFS_PS2_UPLOAD_SKIP"); return !v || std::atoi(v) != 0; }();
++    if (skip_same && g_dec_on && !g_live && !hwcache::g_on && !stat::g_on && (source || n < kCacheMinBytes)) {
++        const std::uint32_t probe[11] = {im.dbp, im.dbw, im.dpsm, im.dsax, im.dsay, im.rrw, im.done, pixels, 0, lead_bits, im.bpp | source};
++        ++g_upload_asked;
++        const Range r = region(im.dbp, im.dbw, im.dpsm, static_cast<int>(im.dsax), static_cast<int>(im.dsay + im.done / im.rrw), static_cast<int>(im.dsax + im.rrw - 1),
++                               static_cast<int>(im.dsay + (im.done + pixels - 1) / im.rrw));
++        if (!batch_conflict(r, true) && upload_same(probe, source ? mix64(g_cache_uid, 0xCAC4Eull) : bytes_id(bytes, n))) {
++            ++g_upload_skipped;
++            im.done += pixels;
++            return used;
++        }
++    }
+     if (!source) offset = arena_append(bytes, n);
+     const std::uint32_t rec[11] = {im.dbp, im.dbw, im.dpsm, im.dsax, im.dsay, im.rrw, im.done, pixels, offset, lead_bits, im.bpp | source};
+     std::memcpy(op.rec, rec, sizeof rec);
+@@ -1830,9 +2025,94 @@
+     while (!flag) pump();
+ }
+ 
+-void query_mapped(WGPUMapAsyncStatus status, WGPUStringView, void *, void *) {
+-    if (status == WGPUMapAsyncStatus_Success) g_query_ready = true;
+-    else g_query_pending = false;
++}  // namespace
++
++// The time stamps of the next pass a measured submit records (nullptr when this submit is not measured). The card path's passes take theirs here too.
++const WGPUPassTimestampWrites *pass_timestamps(int kind) {
++    if (!g_span_on) return nullptr;
++    if (g_span_passes < kSpanQueries / 2) g_span_kinds[g_span_passes] = static_cast<std::uint8_t>(kind);
++    g_span_writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
++    g_span_writes.querySet = g_span_set;
++    const std::uint32_t i = g_span_passes++, base = static_cast<std::uint32_t>(g_span_slot) * kSpanQueries;
++    if (i < kSpanQueries / 2 - 1) {
++        g_span_writes.beginningOfPassWriteIndex = base + 2 * i;
++        g_span_writes.endOfPassWriteIndex = base + 2 * i + 1;
++    } else {
++        g_span_writes.beginningOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
++        g_span_writes.endOfPassWriteIndex = base + kSpanQueries - 1;
++    }
++    return &g_span_writes;
++}
++
++namespace {
++
++void query_mapped(WGPUMapAsyncStatus status, WGPUStringView, void *slot, void *) {
++    SpanSlot &k = *static_cast<SpanSlot *>(slot);
++    k.failed = status != WGPUMapAsyncStatus_Success;  // a failed map is read as no time, so the ones after it are still read in order
++    k.ready = true;
++}
++
++void map_span(int slot) {
++    WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
++    cb.mode = WGPUCallbackMode_AllowProcessEvents;
++    cb.callback = query_mapped;
++    cb.userdata1 = &g_slots[slot];
++    wgpuBufferMapAsync(g_slots[slot].read, WGPUMapMode_Read, 0, kSpanBytes, cb);
++}
++
++// Reads the measured submits whose stamps are back, in the order they were submitted.
++void read_spans() {
++    for (;;) {
++        SpanSlot *k = nullptr;
++        for (auto &c : g_slots)
++            if (c.pending && c.seq == g_span_next) k = &c;
++        if (!k || !k->ready) return;
++        const void *mapped = k->failed ? nullptr : wgpuBufferGetConstMappedRange(k->read, 0, kSpanBytes);
++        if (mapped && k->passes) {
++            const std::uint64_t *t = static_cast<const std::uint64_t *>(mapped);
++            const std::uint32_t pairs = std::min(k->passes, kSpanQueries / 2 - 1);
++            const std::uint64_t floor = k->floor;
++            std::uint64_t first = ~0ull, last = 0, top = floor;
++            std::uint32_t stale = 0;
++            for (std::uint32_t q = 0; q < pairs; ++q) {
++                const std::uint64_t b = t[2 * q], e = t[2 * q + 1];
++                top = std::max(top, std::max(b, e));
++                if (b > floor && e >= b) {
++                    first = std::min(first, b);
++                    last = std::max(last, e);
++                    g_kind_ms[k->kinds[q] % 3] += (e - b) / 1e6;
++                    ++g_kind_passes[k->kinds[q] % 3];
++                } else {
++                    ++stale;
++                }
++            }
++            if (k->passes > pairs) {
++                top = std::max(top, t[kSpanQueries - 1]);
++                if (t[kSpanQueries - 1] > floor) last = std::max(last, t[kSpanQueries - 1]);
++            }
++            k->floor = top;
++            static long span_log = std::strtol(os::env("PS2_GPU_SPAN_LOG").c_str(), nullptr, 10);  // PS2_GPU_SPAN_LOG=<n>: the first n measured submits
++            if (span_log > 0) {
++                --span_log;
++                std::fprintf(stderr, "[span] seq %llu passes %u stale %u span %.3f ms, overlap with the last %.3f ms, unmeasured so far %llu\n",
++                             static_cast<unsigned long long>(k->seq), k->passes, stale,
++                             first != ~0ull && last > first ? (last - first) / 1e6 : -1.0,
++                             first != ~0ull && g_busy_end > first ? (std::min(g_busy_end, last) - first) / 1e6 : 0.0,
++                             static_cast<unsigned long long>(g_unmeasured));
++            }
++            if (first != ~0ull && last > first) {
++                const std::uint64_t from = std::max(first, g_busy_end);
++                if (last > from) g_measured_ns += last - from;
++                g_busy_end = std::max(g_busy_end, last);
++                ++g_measured;
++            }
++        }
++        if (!k->failed) wgpuBufferUnmap(k->read);
++        k->failed = false;
++        k->ready = false;
++        k->pending = false;
++        ++g_span_next;
++    }
+ }
+ 
+ namespace post {
+@@ -1851,12 +2131,7 @@
+     wgpuQueueSubmit(g_queue, 1, &cmd);
+     wgpuCommandBufferRelease(cmd);
+     wgpuCommandEncoderRelease(j.enc);
+-    if (j.measure) {
+-        WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+-        cb.mode = WGPUCallbackMode_AllowProcessEvents;
+-        cb.callback = query_mapped;
+-        wgpuBufferMapAsync(g_query_read, WGPUMapMode_Read, 0, 16, cb);
+-    }
++    if (j.measure >= 0) map_span(j.measure);
+     wgpuDevicePoll(g_device, false, nullptr);
+     if (j.view) {
+         wgpuSurfacePresent(g_surface);
+@@ -2117,35 +2392,27 @@
+         upload_data();
+         wt::write(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
+     }
+-    if (g_query_ready) {
++    {
+         wt::Scope s(wt::kCopy);
+-        const void *mapped = wgpuBufferGetConstMappedRange(g_query_read, 0, 16);
+-        if (mapped) {
+-            std::uint64_t t[2];
+-            std::memcpy(t, mapped, sizeof t);
+-            if (t[1] > t[0]) {
+-                g_measured_ns += t[1] - t[0];
+-                ++g_measured;
+-            }
+-        }
+-        wgpuBufferUnmap(g_query_read);
+-        g_query_ready = g_query_pending = false;
++        read_spans();
+     }
+-    const bool measure = g_timestamps && !g_query_pending
+-        && !card_work
+-        ;
++    g_span_slot = -1;
++    if (g_timestamps) {
++        for (int q = 0; q < kSpanSlots; ++q)
++            if (!g_slots[q].pending) { g_span_slot = q; break; }
++        if (g_span_slot < 0) ++g_unmeasured;
++    }
++    const bool measure = g_span_slot >= 0;
++    g_span_on = measure;
++    g_span_passes = 0;
+     if (wt::g_on) ++wt::g_submits;
+     WGPUCommandEncoder enc;
+     {
+         wt::Scope s(wt::kEncoder);
+         enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+     }
+-    WGPUPassTimestampWrites writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+-    writes.querySet = g_queries;
+-    writes.beginningOfPassWriteIndex = 0;
+-    writes.endOfPassWriteIndex = 1;
+     WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+-    if (measure) cd.timestampWrites = &writes;
++    cd.timestampWrites = pass_timestamps(0);
+     WGPUComputePassEncoder pass;
+     {
+         wt::Scope s(wt::kBeginPass);
+@@ -2166,7 +2433,10 @@
+     for (const Command &c : g_commands) {
+         if (card_work && hw::live_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
+             pass = hw::live_encode(enc, command_index, pass);  // may go on in this compute pass or end it
+-            if (!pass) pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
++            if (!pass) {
++                cd.timestampWrites = pass_timestamps(0);
++                pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
++            }
+             current = kPipelines;
+         }
+         ++command_index;
+@@ -2192,9 +2462,18 @@
+         wgpuComputePassEncoderEnd(pass);
+         wgpuComputePassEncoderRelease(pass);
+     }
++    g_span_on = false;
+     if (measure) {
+-        wgpuCommandEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_resolve, 0);
+-        wgpuCommandEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read, 0, 16);
++        const std::uint32_t pairs = std::min(g_span_passes, kSpanQueries / 2 - 1);
++        SpanSlot &k = g_slots[g_span_slot];
++        const std::uint32_t base = static_cast<std::uint32_t>(g_span_slot) * kSpanQueries;
++        const std::uint64_t at = static_cast<std::uint64_t>(g_span_slot) * kSpanBytes;
++        if (pairs) wgpuCommandEncoderResolveQuerySet(enc, g_span_set, base, g_span_passes > pairs ? kSpanQueries : pairs * 2, g_span_resolve, at);
++        wgpuCommandEncoderCopyBufferToBuffer(enc, g_span_resolve, at, k.read, 0, kSpanBytes);
++        k.passes = g_span_passes;
++        std::memcpy(k.kinds, g_span_kinds, sizeof k.kinds);
++        k.seq = g_span_seq++;
++        k.pending = true;  // taken now, so the next submit picks another set
+     }
+     if (present_view) {
+         wt::Scope s(wt::kRenderPass);
+@@ -2229,7 +2508,7 @@
+     if (async) {
+         post::Job &j = post::slot();
+         j.enc = enc;
+-        j.measure = measure;
++        j.measure = measure ? g_span_slot : -1;
+         j.data = g_data;
+         j.params = g_params;
+         if (present_view) j.view = present_view, j.texture = post::g_present_texture;
+@@ -2250,7 +2529,6 @@
+             g_shapes.begin = 0;
+         }
+         }
+-        if (measure) g_query_pending = true;
+         post::go();
+         post::g_presented_async = present_view != nullptr;
+     } else {
+@@ -2276,11 +2554,7 @@
+     hw::memlog_tick(g_instance, g_queue, frame_count());  // PS2_GPU_HW_MEMLOG=<n>
+     if (measure) {
+         wt::Scope s(wt::kCopy);
+-        g_query_pending = true;
+-        WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+-        cb.mode = WGPUCallbackMode_AllowProcessEvents;
+-        cb.callback = query_mapped;
+-        wgpuBufferMapAsync(g_query_read, WGPUMapMode_Read, 0, 16, cb);
++        map_span(g_span_slot);
+     }
+     {
+         wt::Scope s(wt::kPoll);
+@@ -3223,6 +3497,11 @@
+     WGPULimits supported = WGPU_LIMITS_INIT;
+     wgpuAdapterGetLimits(adapter, &supported);
+     WGPULimits limits = WGPU_LIMITS_INIT;
++    if (supported.maxStorageBuffersPerShaderStage < 7) {
++        std::fprintf(stderr, "[gpu] GS requires seven compute storage buffers per stage (adapter provides %u)\n", supported.maxStorageBuffersPerShaderStage);
++        return give_up();
++    }
++    limits.maxStorageBuffersPerShaderStage = 7;
+     limits.maxStorageBufferBindingSize = supported.maxStorageBufferBindingSize;
+     limits.maxBufferSize = supported.maxBufferSize;
+     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
+@@ -3369,10 +3648,10 @@
+     if (g_timestamps) {
+         WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
+         qd.type = WGPUQueryType_Timestamp;
+-        qd.count = 2;
+-        g_queries = wgpuDeviceCreateQuerySet(g_device, &qd);
+-        g_query_resolve = make_buffer(16, WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
+-        g_query_read = make_buffer(16, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
++        qd.count = kSpanQueries * kSpanSlots;
++        g_span_set = wgpuDeviceCreateQuerySet(g_device, &qd);
++        g_span_resolve = make_buffer(kSpanBytes * kSpanSlots, WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
++        for (auto &k : g_slots) k.read = make_buffer(kSpanBytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+     }
+ 
+     WGPUBindGroupLayoutEntry le[8] = {};
+@@ -3519,7 +3798,17 @@
+     return true;
+ }
+ 
++extern "C" void nfs_temporal_sample(uint32_t, uint32_t, uint32_t, uint32_t, int &, int &);
++
+ void draw(const State &st, const Vertex *v, int count) {
++    static const unsigned chunk = [] {
++        const char *value = std::getenv("NFS_METAL_BATCH");
++        return value ? static_cast<unsigned>(std::max(0, std::atoi(value))) : 256u;  // Build 16: was 64 (12 submits a field in a Most Wanted pursuit; 256 gives 4 and saves about 1.3 ms of the drawing thread a field on the Mac)
++    }();
++    if (chunk && g_commands.size() >= chunk && !g_bench.configured && !g_profile_out) {
++        flush_all();
++        submit();
++    }
+     if (g_image.active && !g_image.pending.empty()) flush_image();
+     std::uint64_t attr = st.prim;
+     if (!(st.prmodecont & 1u)) attr = (st.prim & 7u) | (st.prmode & ~7ull);
+@@ -3554,7 +3843,9 @@
+     const std::uint32_t *setup = cache.setup;
+     const std::uint32_t flags = cache.flags;
+     const bool fst = flags & 16u, iip = flags & 1u;
+-    const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
++    int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
++    if (prim >= 3 && prim <= 5 && (flags & 512u) && !(flags & 32u) && setup[4] != 0xffffffffu)
++        nfs_temporal_sample(setup[1], setup[2], setup[5], setup[6], ofx, ofy);
+     const int scax0 = static_cast<int>(setup[10] & 0xFFFFu), scax1 = static_cast<int>(setup[10] >> 16);
+     const int scay0 = static_cast<int>(setup[11] & 0xFFFFu), scay1 = static_cast<int>(setup[11] >> 16);
+     const auto sx = [&](const Vertex &p) { return (static_cast<float>(p.x) - static_cast<float>(ofx)) / 16.0f; };
+@@ -3861,6 +4152,8 @@
+     dispatch_linear(kCopyWrite, w * h * g_scale * g_scale, write);
+ }
+ 
++std::uint64_t g_clut_asked = 0, g_clut_skipped = 0;  // Build 20: palette loads looked at and skipped (see below)
++
+ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
+     flush_image();
+     if (g_clut_loads + 2 >= kClutSlots) {
+@@ -3885,6 +4178,22 @@
+     }
+     op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
+                    : region(cbp, 1, cpsm, 0, 0, 15, 15);
++    // Build 20: a palette load that leaves every palette entry as it is (the decode cache's numbers of the entries it would
++    // write are the ones already there: the same memory, not written since or written with the same bytes) is skipped,
++    // and the draws keep the current slot. Most Wanted reloads the same palettes all through a frame (the iPhone's GPU is
++    // the limit once warm). NFS_PS2_CLUT_SKIP=0 turns it off. Any batch drawing into the palette's memory is flushed first,
++    // as queue_pre would, so its numbers are current.
++    static const bool skip_same = [] { const char *v = std::getenv("NFS_PS2_CLUT_SKIP"); return !v || std::atoi(v) != 0; }();
++    if (skip_same && g_dec_on && !g_live && !hwcache::g_on && !stat::g_on) {
++        g_why = kWhyClut;
++        if (batch_conflict(op.range, true)) emit_all();
++        g_why = kWhyFlush;
++        ++g_clut_asked;
++        if (clut_ids(op.rec) == g_id.slot[g_clut_slot % kClutSlots]) {
++            ++g_clut_skipped;
++            return;
++        }
++    }
+     queue_pre(op);
+     if (g_dec_on) id_clut(op.rec);
+     if (g_live) hw::pal_clut(g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, psm == PSMT8 || psm == PSMT8H);  // after queue_pre (a pending batch that overwrites the palette was flushed by it)
+@@ -3900,6 +4209,12 @@
+     flush_all();
+     submit();
+     wt::frame();
++    static const bool skip_stat = std::getenv("NFS_PS2_SKIP_STAT") != nullptr;  // Build 20: totals of the skipped palette loads and uploads
++    static std::uint64_t skip_frames = 0;
++    if (skip_stat && ++skip_frames % 300 == 0)
++        std::fprintf(stderr, "[skip] frames %llu: palette loads %llu, skipped %llu; uploads %llu, skipped %llu, merged %llu\n", static_cast<unsigned long long>(skip_frames),
++                     static_cast<unsigned long long>(g_clut_asked), static_cast<unsigned long long>(g_clut_skipped),
++                     static_cast<unsigned long long>(g_upload_asked), static_cast<unsigned long long>(g_upload_skipped), static_cast<unsigned long long>(g_upload_merged));
+     if (stat::g_on) stat::frame_end();
+     dec_stat_frame();
+     if (hwcache::g_on && hwcache::counting()) {
+@@ -4593,8 +4908,13 @@
+ }
+ 
+ double busy_ms() {
+-    if (!g_measured) return 0.0;
+-    return static_cast<double>(g_measured_ns) / static_cast<double>(g_measured) * static_cast<double>(g_total_passes) / 1e6;
++    static const bool kinds_log = os::env("PS2_GPU_SPAN_KINDS") == "1";  // GPU time by pass kind (sum of pass lengths, so overlapping passes count twice)
++    if (kinds_log)
++        std::fprintf(stderr, "[span-kinds] unmeasured %llu, measured %llu submits, busy %.1f ms: painter compute %.1f ms (%llu passes), card render %.1f ms (%llu), card compute %.1f ms (%llu)\n",
++                     static_cast<unsigned long long>(g_unmeasured), static_cast<unsigned long long>(g_measured), g_measured_ns / 1e6, g_kind_ms[0], static_cast<unsigned long long>(g_kind_passes[0]), g_kind_ms[1],
++                     static_cast<unsigned long long>(g_kind_passes[1]), g_kind_ms[2], static_cast<unsigned long long>(g_kind_passes[2]));
++    if (!g_measured) return 0.0;  // the measured submits, plus the average for the few without a free set
++    return (static_cast<double>(g_measured_ns) + static_cast<double>(g_measured_ns) / static_cast<double>(g_measured) * static_cast<double>(g_unmeasured)) / 1e6;
+ }
+ 
+ struct Copy {
+@@ -4667,15 +4987,163 @@
+         wgpuBufferMapAsync(slot->buffer, WGPUMapMode_Read, 0, bytes, cb);
+     }
+     return newest != nullptr;
++}
++
++// Each queued map owns a distinct buffer. The application bounds outstanding
++// frames and consumes them in order while the guest prepares its next frame.
++struct AppleReadback {
++    WGPUBuffer buffer;
++    WGPUDevice device;
++    std::size_t bytes;
++    std::size_t depthOffset{};
++    float jitterX{}, jitterY{};
++    WGPUSubmissionIndex submitted{};
++    std::atomic<int> status{0};
++};
++static std::atomic<bool> defer_display{false};
++static thread_local AppleReadback *pending_display = nullptr;
++// Build 20: two bounds on the deferred display path (Most Wanted on the iPhone, after the first heat step, kept
++// running with the picture frozen for good: every copy took seconds, every other picture was skipped).
++// - Copies: a picture copy is made only while fewer than NFS_PS2_COPY_LIMIT (default 2, the app's copy slots) are
++//   alive. Before, a copy was made for every picture and the app freed the skipped ones on its copy queue, each
++//   waiting for its own GPU copy, so the queue fell further behind the more it skipped.
++// - GPU lead: after a picture's work is submitted, the drawing thread waits until at most NFS_PS2_GPU_AHEAD
++//   (default 2) pictures are still unfinished on the GPU. Before, nothing held it back, so a slower GPU
++//   (when warm) let the queued work, and with it each copy's wait, grow without limit. 0 turns either off.
++static std::atomic<int> live_copies{0};
++static std::atomic<std::uint64_t> gpu_done{0};
++static std::uint64_t gpu_sent = 0;
++struct AheadStats { double waited_ms = 0; unsigned skipped = 0, waits = 0; std::uint64_t pictures = 0, most = 0; };
++static AheadStats ahead_stats;
++static int env_limit(const char *name, int fallback) {
++    const char *v = std::getenv(name);
++    return v ? std::atoi(v) : fallback;
+ }
+ 
++// Build 18: wait for a display copy without a waiting wgpuDevicePoll. That poll holds the device's fence lock
++// until the GPU reaches the copy, so the GS thread's next submit waited behind it (processor and GPU in series).
++// NFS_PS2_MAP_WAIT=block brings back the old wait (an A/B aid).
++static void wait_display(AppleReadback *job) {
++    static const bool block = [] { const char *v = std::getenv("NFS_PS2_MAP_WAIT"); return v && !std::strcmp(v, "block"); }();
++    while (!job->status.load(std::memory_order_acquire)) {
++        if (block) { wgpuDevicePoll(job->device, true, &job->submitted); continue; }
++        wgpuDevicePoll(job->device, false, nullptr);
++        if (!job->status.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::microseconds(250));
++    }
++}
++extern "C" void hp2_defer_display(int enable) { defer_display = enable != 0; }
++extern "C" void *hp2_take_display() {
++    auto *job = pending_display;
++    pending_display = nullptr;
++    return job;
++}
++extern "C" const void *hp2_map_display(void *handle) {
++    auto *job = static_cast<AppleReadback *>(handle);
++    wait_display(job);
++    return job->status.load(std::memory_order_relaxed) == 1
++        ? wgpuBufferGetConstMappedRange(job->buffer, 0, job->bytes) : nullptr;
++}
++extern "C" void hp2_release_display(void *handle) {
++    auto *job = static_cast<AppleReadback *>(handle);
++    // A skipped picture may still be mapping, and its callback writes into the job: let it finish first.
++    wait_display(job);
++    if (job->status.load(std::memory_order_acquire) == 1) wgpuBufferUnmap(job->buffer);
++    wgpuBufferRelease(job->buffer);
++    wgpuDeviceRelease(job->device);
++    delete job;
++    live_copies.fetch_sub(1, std::memory_order_release);
++}
++
++extern "C" size_t hp2_display_depth(void *handle,float *x,float *y) {
++    const auto *job = static_cast<AppleReadback *>(handle);
++    *x = job->jitterX;
++    *y = job->jitterY;
++    return job->depthOffset;
++}
++
++static void queue_display_readback(std::size_t bytes, std::size_t depthOffset, float x, float y) {
++    post::drain();
++    auto *job = new AppleReadback{make_buffer(bytes, WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead), g_device, bytes, depthOffset, x, y};
++    wgpuDeviceAddRef(g_device);
++    auto enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
++    wgpuCommandEncoderCopyBufferToBuffer(enc, g_scratch, 0, job->buffer, 0, bytes);
++    auto cmd = wgpuCommandEncoderFinish(enc, nullptr);
++    job->submitted = wgpuQueueSubmitForIndex(g_queue, 1, &cmd);
++    wgpuCommandBufferRelease(cmd);
++    wgpuCommandEncoderRelease(enc);
++    WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
++    cb.mode = WGPUCallbackMode_AllowProcessEvents;
++    cb.userdata1 = job;
++    cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *ctx, void *) {
++        static_cast<AppleReadback *>(ctx)->status.store(status == WGPUMapAsyncStatus_Success ? 1 : -1, std::memory_order_release);
++    };
++    wgpuBufferMapAsync(job->buffer, WGPUMapMode_Read, 0, bytes, cb);
++    pending_display = job;
++    live_copies.fetch_add(1, std::memory_order_relaxed);
++}
++
++static void hold_gpu_lead() {
++    static const int ahead = env_limit("NFS_PS2_GPU_AHEAD", 2);
++    if (ahead <= 0) return;
++    ++gpu_sent;
++    WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
++    cb.mode = WGPUCallbackMode_AllowProcessEvents;
++    cb.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void *, void *) { gpu_done.fetch_add(1, std::memory_order_release); };
++    wgpuQueueOnSubmittedWorkDone(g_queue, cb);
++    AheadStats &st = ahead_stats;
++    std::uint64_t behind = gpu_sent - gpu_done.load(std::memory_order_acquire);
++    st.most = std::max(st.most, behind);
++    if (behind > static_cast<std::uint64_t>(ahead)) {
++        const auto from = std::chrono::steady_clock::now();
++        ++st.waits;
++        for (;;) {
++            wgpuDevicePoll(g_device, false, nullptr);
++            if (gpu_sent - gpu_done.load(std::memory_order_acquire) <= static_cast<std::uint64_t>(ahead)) break;
++            std::this_thread::sleep_for(std::chrono::microseconds(500));
++        }
++        st.waited_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
++    }
++    if (++st.pictures % 500 == 0) {
++        std::fprintf(stderr, "[gpu-lead] pictures %llu: last 500 waited %.0f ms in %u waits, most unfinished %llu, copies skipped %u; palette loads %llu, skipped %llu; uploads %llu, skipped %llu\n",
++                     static_cast<unsigned long long>(st.pictures), st.waited_ms, st.waits, static_cast<unsigned long long>(st.most), st.skipped,
++                     static_cast<unsigned long long>(g_clut_asked), static_cast<unsigned long long>(g_clut_skipped),
++                     static_cast<unsigned long long>(g_upload_asked), static_cast<unsigned long long>(g_upload_skipped));
++        g_clut_asked = g_clut_skipped = g_upload_asked = g_upload_skipped = 0;
++        st = AheadStats{0, 0, 0, st.pictures, 0};
++    }
++}
++
++extern "C" bool nfs_depth_target(uint32_t, uint32_t, uint32_t *, uint32_t *, uint32_t *, float *, float *);
++
+ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
+     flush_all();
+     const std::uint32_t param = display_params(src, 0);
++    float x = 0, y = 0;
++    uint32_t zbp, zpsm, mask;
++    const auto words = static_cast<std::size_t>(src.width) * src.height;
++    const bool packedDepth = defer_display && !pending_display && !g_live && g_scale == 1 && words <= g_copy_words / 2 &&
++        nfs_depth_target(src.width, src.height, &zbp, &zpsm, &mask, &x, &y);
++    if (packedDepth) {
++        auto &fields = g_param_records[param];
++        fields[19] = static_cast<uint32_t>(words);
++        fields[20] = zbp;
++        fields[21] = zpsm;
++        fields[22] = mask;
++        fields[23] = std::bit_cast<uint32_t>(1.0f / static_cast<float>(mask));
++    }
+     push_display(src, 0, param);
+     submit();
+     width = src.width * g_scale;
+     height = src.height * g_scale;
++    if (defer_display && !pending_display) {
++        static const int copies = env_limit("NFS_PS2_COPY_LIMIT", 2);
++        if (copies <= 0 || live_copies.load(std::memory_order_acquire) < copies) {
++            const auto colorBytes = static_cast<std::size_t>(width) * height * 4;
++            queue_display_readback(colorBytes * (packedDepth ? 2 : 1), packedDepth ? colorBytes : 0, x, y);
++        } else ++ahead_stats.skipped;
++        hold_gpu_lead();
++        return true;
++    }
+     rgba.resize(static_cast<std::size_t>(width) * height);
+     read_back(g_scratch, rgba.size() * 4, rgba.data());
+     return true;

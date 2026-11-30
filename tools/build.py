@@ -12,7 +12,7 @@ import zipfile
 from prepare import ROOT, external, run
 from pal_revisions import catalog as pal_catalog
 
-BUILD_NUMBER = '8'
+BUILD_NUMBER = '32'
 
 
 def make_icon(path, original):
@@ -73,7 +73,30 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
                     MARKETING_VERSION='0.1',CURRENT_PROJECT_VERSION=BUILD_NUMBER,ASSETCATALOG_COMPILER_APPICON_NAME='AppIcon',
                     ENABLE_USER_SCRIPT_SANDBOXING='YES',ENABLE_HARDENED_RUNTIME='NO',CODE_SIGN_IDENTITY='-',CODE_SIGN_STYLE='Manual',
                     ENABLE_DEBUG_DYLIB='NO',SWIFT_EMIT_LOC_STRINGS='NO')
+    pcsx2_shaders = {}
     if hp2:
+        for platform in ('macosx', 'iphonesimulator', 'iphoneos'):
+            cache = work/'retail'/(('combined-' if modules else 'strict-')+platform)/'CMakeCache.txt'
+            if cache.exists():
+                backend = next((line.partition('=')[2] for line in cache.read_text().splitlines()
+                                if line.startswith('NFS_WGPU:PATH=')), '')
+                if backend:
+                    settings[f'OTHER_LDFLAGS[sdk={platform}*]'] = [
+                        '$(inherited)', str(Path(backend)/'lib/libwgpu_native.a'), '-framework','Metal',
+                        '-framework','QuartzCore','-framework','CoreGraphics']
+                # PS2_GS=pcsx2 (retail/PCSX2GS.cmake): PCSX2's renderer is in the archive; it needs its shaders and two more frameworks.
+                pcsx2 = next((line.partition('=')[2] for line in cache.read_text().splitlines()
+                              if line.startswith('NFS_PCSX2:PATH=')), '')
+                if backend and pcsx2:
+                    settings[f'OTHER_LDFLAGS[sdk={platform}*]'] += ['-framework','Foundation'] + (
+                        ['-framework','AppKit','-framework','IOKit'] if platform == 'macosx' else ['-framework','UIKit'])
+                    pcsx2_shaders[platform] = cache.parent/'Metal23.metallib'
+                # The shipped (combined) runtime should have EEFAST (tools/eefast.py); say so loudly if it does not.
+                if modules and platform == sdk and \
+                        not any(line.strip().upper() in ('EEFAST:BOOL=ON', 'EEFAST:BOOL=TRUE', 'EEFAST:BOOL=1') for line in cache.read_text().splitlines()):
+                    print('*'*100 + f'\n*** WARNING: EEFAST IS OFF in {cache.parent.name}: the main CPU (EE) runs about 15% slower.'
+                          '\n*** Turn it on with tools/eefast.py (needs retail/pgo), then rebuild the runtime. tools/package.py will refuse this app.\n'
+                          + '*'*100, flush=True)
         settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS']='$(inherited) HP2_NATIVE'
         archives=[work/'retail'/(('combined-' if modules else 'strict-')+platform)/'libhp2native.a'
                   for platform in ['macosx','iphonesimulator','iphoneos']]
@@ -99,10 +122,16 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
                              UTTypeTagSpecification={'public.filename-extension':[extension]}) for extension in ('iso','cso')],
                     CFBundleDisplayName='NFS PS2 Recomps', LSApplicationCategoryType='public.app-category.racing-games')
         if platform == 'iOS':
-            info.update(UILaunchScreen={},UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,
+            info.update(UILaunchScreen={},UIFileSharingEnabled=True,CADisableMinimumFrameDurationOnPhone=True,LSSupportsOpeningDocumentsInPlace=True,
                         UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait','UIInterfaceOrientationPortraitUpsideDown','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'])
         resources = []
+        shaders = pcsx2_shaders.get('macosx' if platform == 'macOS' else 'iphoneos')
+        if shaders and shaders.exists(): resources.append(source(shaders,buildPhase='resources'))
+        # PCSX2's pipeline keys seen in earlier runs: made ahead at start, so no draw waits for a shader compile.
+        keys = ROOT/'pcsx2gs/pipelines'/('mac' if platform == 'macOS' else 'ios')/'pcsx2gs-pipelines.txt'
+        if shaders and shaders.exists() and keys.exists(): resources.append(source(keys,buildPhase='resources'))
         dependencies = [dict(framework=str(framework), embed=False)] if hp2 else []
+        dependencies.append(dict(package='RecompGamepad', product='RecompLauncherUI'))
         if platform == 'macOS':
             icns = project/'TwinRings.icns'
             make_icon(icns,icon)
@@ -123,8 +152,7 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
     schemes['Mobile']['test'] = dict(targets=['PickerTests'])
     config = dict(name='NFSPS2',options=dict(deploymentTarget=dict(iOS='16.0',macOS='13.0'),createIntermediateGroups=False),
                   targets=targets,schemes=schemes)
-    if hp2:
-        config['packages'] = {'RecompGamepad': {'path': str(ROOT.parent/'RecompGamepad')}}
+    config['packages'] = {'RecompGamepad': {'path': str(ROOT.parent/'RecompGamepad')}}
     path = project/'project.json'
     path.write_text(json.dumps(config,indent=2))
     run('xcodegen','generate','--spec',path,'--project',project)

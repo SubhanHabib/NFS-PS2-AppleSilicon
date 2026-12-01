@@ -237,7 +237,7 @@ struct LibraryView: View {
     @State private var picking = false
     @State private var pickingFolder = false
     #if os(iOS) && HP2_NATIVE
-    @ObservedObject private var touchLayouts = TouchLayouts.shared
+    @ObservedObject private var settingsMenu = SettingsMenu.shared
     #endif
     var body: some View {
         Group {
@@ -249,6 +249,9 @@ struct LibraryView: View {
             #endif
         }
         .task {
+            #if os(iOS) && HP2_NATIVE
+            PS2Settings.register(player: player)
+            #endif
             await player.refresh()
             if ProcessInfo.processInfo.arguments.contains("--verify-library") {
                 do { try await player.library.verifyInstalledImages() }
@@ -295,7 +298,10 @@ struct LibraryView: View {
         }
         rows.append(LauncherItem("image", "Choose disc image", icon: "opticaldiscdrive") { pickingFolder = false; picking = true })
         rows.append(LauncherItem("folder", "Choose extracted folder", icon: "folder") { pickingFolder = true; picking = true })
-        #if HP2_NATIVE
+        #if HP2_NATIVE && os(iOS)
+        // Picture settings, 60 Hz, performance stats and touch controls; the game menu shows the same list.
+        rows += LauncherItem.settings(title: nil, inGame: false)
+        #elseif HP2_NATIVE
         rows.append(LauncherItem("scale", "Render resolution", detail: RetailOutput.renderName(scale)
                                  + (RetailOutput.activeScale > 0 && RetailOutput.activeScale != scale ? " · after the app restarts" : ""),
                                  icon: "arrow.up.left.and.arrow.down.right", group: "System") {
@@ -316,9 +322,6 @@ struct LibraryView: View {
             rows.append(LauncherItem("sixty", "60 Hz (Europe discs)", detail: sixty ? "On (60 a second, like the USA game)" : "Off (50 a second, as the disc)",
                                      icon: "speedometer", group: "System") { sixty.toggle() })
         }
-        #if os(iOS)
-        rows.append(.touchControls(title: nil, group: "System"))
-        #endif
         #endif
         return rows
     }

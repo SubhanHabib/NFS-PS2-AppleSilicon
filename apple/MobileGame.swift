@@ -22,6 +22,50 @@ final class GameOrientation: NSObject, UIApplicationDelegate {
     }
 }
 
+// The picture settings, declared once for RecompGamepad's shared settings list. The launcher
+// shows them before a game and the game menu during one; both change the same saved values,
+// which the game reads as before (@AppStorage, RetailOutput).
+enum PS2Settings {
+    @MainActor static func register(player: Player) {
+        let settings = GameSettings.shared
+        let scale = GameSetting(key: "internalScale", title: "Render resolution", values: RetailOutput.renderChoices,
+                                labels: RetailOutput.renderChoices.map(RetailOutput.renderName), defaultValue: 2)
+        scale.icon = "arrow.up.left.and.arrow.down.right"
+        scale.note = { value, title in
+            let running = RetailOutput.activeScale
+            guard running > 0, running != (value as? Int) else { return nil }
+            return title == nil ? "after the app restarts" : "after the app restarts (now \(running)×)"
+        }
+        settings.add(scale)
+
+        let metalFX = GameSetting(key: "temporalUpscaling", title: "MetalFX", values: [false, true],
+                                  labels: ["Off", "Spatial"], defaultValue: true)
+        metalFX.icon = "wand.and.stars"
+        metalFX.visible = { _ in DiscSpatialScaler.supported }
+        settings.add(metalFX)
+
+        let output = GameSetting(key: "ps2Output", title: "Output resolution", values: RetailOutput.outputChoices,
+                                 labels: RetailOutput.outputChoices.map(RetailOutput.outputName), defaultValue: 0)
+        output.icon = "display"
+        output.visible = { _ in DiscSpatialScaler.supported && UserDefaults.standard.bool(forKey: "temporalUpscaling") }
+        settings.add(output)
+
+        // 60 Hz: only for a Europe disc with a known 60 Hz mode. Saved now, used from the next game start.
+        let sixty = GameSetting(key: "ps2SixtyHz", title: "60 Hz (Europe discs)", values: [false, true],
+                                labels: ["Off (50 a second, as the disc)", "On (60 a second, like the USA game)"],
+                                defaultValue: false)
+        sixty.icon = "speedometer"
+        sixty.visible = { [weak player] serial in
+            guard let serial else { return player?.installed.contains { RetailOutput.sixtyHzDisc($0.serial) } ?? false }
+            return RetailOutput.sixtyHzDisc(serial)
+        }
+        sixty.note = { value, serial in
+            serial != nil && (value as? Bool) != RetailOutput.activeSixty ? "from the next game start" : nil
+        }
+        settings.add(sixty)
+    }
+}
+
 @MainActor
 private final class HardwarePad: ObservableObject {
     @Published private(set) var connected = false
@@ -80,27 +124,16 @@ struct MobileGame: View {
     @AppStorage("ps2Output") private var output = 0
     @AppStorage("ps2SixtyHz") private var sixty = false
     @AppStorage(PerformanceStats.settingKey) private var showStats = false
-    @ObservedObject private var touchLayouts = TouchLayouts.shared
+    @ObservedObject private var settingsMenu = SettingsMenu.shared
     // NFS_PERF_STATS=1 (tests): show the stats without changing the saved setting.
     private static let forceStats = ProcessInfo.processInfo.environment["NFS_PERF_STATS"] == "1"
     // The disc serial picks the saved touch layout and the racing controls.
     private var serial: String? { player.current?.serial }
-    private var scaleText: String {
-        let now = RetailOutput.renderName(scale)
-        let running = RetailOutput.activeScale
-        return running > 0 && running != scale ? now + " · after the app restarts (now \(running)×)" : now
-    }
     private func next(_ list: [Int], after value: Int) -> Int { list[((list.firstIndex(of: value) ?? -1) + 1) % list.count] }
     // The Picture choices in the game menu. The test plan below uses the same three.
     private func nextScale() { scale = next(RetailOutput.renderChoices, after: scale) }
     private func toggleMetalFX() { if DiscSpatialScaler.supported { metalFX.toggle() } }
     private func nextOutput() { output = next(RetailOutput.outputChoices, after: output) }
-    // 60 Hz: only for a Europe disc with a known 60 Hz mode. Saved now, used from the next game start.
-    private var sixtyDisc: Bool { player.current.map { RetailOutput.sixtyHzDisc($0.serial) } ?? false }
-    private var sixtyText: String {
-        let now = sixty ? "On (60 a second, like the USA game)" : "Off (50 a second, as the disc)"
-        return sixty != RetailOutput.activeSixty ? now + " · from the next game start" : now
-    }
     // Test only: NFS_PS2_TEST_MENU="SECONDS:STEP,..." works the game menu at those seconds after the game shows.
     // Steps: open, close, scale, metalfx, output, sixty, reset (2x, MetalFX on, full screen, 60 Hz off). Each is logged as
     // "[menu-test]" so a screen capture can follow it.
@@ -191,25 +224,12 @@ struct MobileGame: View {
         }
         .overlay {
             if menu {
-                ConsoleLauncher(.ps2, title: player.current?.title ?? "Game", items: [
-                    LauncherItem("resume", "Return to game", icon: "play.fill") { menu = false },
-                    LauncherItem("scale", "Render resolution", detail: scaleText, icon: "arrow.up.left.and.arrow.down.right") {
-                        nextScale()
-                    },
-                    LauncherItem("metalfx", "MetalFX", detail: DiscSpatialScaler.supported ? (metalFX ? "Spatial" : "Off") : "Not on this device",
-                                 icon: "wand.and.stars") { toggleMetalFX() }
-                ] + (DiscSpatialScaler.supported && metalFX ? [
-                    LauncherItem("output", "Output resolution", detail: RetailOutput.outputName(output), icon: "display") {
-                        nextOutput()
-                    }
-                ] : []) + (sixtyDisc ? [
-                    LauncherItem("sixty", "60 Hz", detail: sixtyText, icon: "speedometer") { sixty.toggle() }
-                ] : []) + [
-                    LauncherItem("stats", "Performance stats", detail: showStats ? "On (top-left corner)" : "Off",
-                                 icon: "chart.bar.xaxis") { showStats.toggle() }
-                ] + (serial.map { [LauncherItem.touchControls(title: $0)] } ?? []) + [
-                    LauncherItem("library", "Library", icon: "rectangle.stack") { menu = false; player.back() }
-                ], message: player.message, menu: true)
+                // Return, the shared settings list (the same rows as the launcher's settings), then Quit.
+                ConsoleLauncher(.ps2, title: player.current?.title ?? "Game",
+                                items: [.returnToGame { menu = false }]
+                                    + LauncherItem.settings(title: serial ?? "", inGame: true)
+                                    + [.quitGame { menu = false; player.back() }],
+                                message: player.message, menu: true)
             }
         }
     }

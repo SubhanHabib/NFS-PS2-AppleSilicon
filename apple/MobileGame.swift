@@ -80,8 +80,11 @@ struct MobileGame: View {
     @AppStorage("ps2Output") private var output = 0
     @AppStorage("ps2SixtyHz") private var sixty = false
     @AppStorage(PerformanceStats.settingKey) private var showStats = false
+    @ObservedObject private var touchLayouts = TouchLayouts.shared
     // NFS_PERF_STATS=1 (tests): show the stats without changing the saved setting.
     private static let forceStats = ProcessInfo.processInfo.environment["NFS_PERF_STATS"] == "1"
+    // The disc serial picks the saved touch layout and the racing controls.
+    private var serial: String? { player.current?.serial }
     private var scaleText: String {
         let now = RetailOutput.renderName(scale)
         let running = RetailOutput.activeScale
@@ -147,6 +150,7 @@ struct MobileGame: View {
                 TouchController(separatePanel: separate,
                                 inactive: hideTouchControls(separate: separate) || menu || phase != .active,
                                 labels: ["Triangle": "Back △", "Circle": "Help ○", "Cross": "Gas ×", "Square": "Brake □"],
+                                layout: touchLayouts.layout(for: serial), title: serial,
                                 onInput: { buttons, lx, ly, rx, ry in
                     hp2_touch_input(RGPPlayStationButtons(buttons), RGPPlayStationAxis(lx), RGPPlayStationAxis(ly),
                                     RGPPlayStationAxis(rx), RGPPlayStationAxis(ry))
@@ -202,7 +206,11 @@ struct MobileGame: View {
                     LauncherItem("sixty", "60 Hz", detail: sixtyText, icon: "speedometer") { sixty.toggle() }
                 ] : []) + [
                     LauncherItem("stats", "Performance stats", detail: showStats ? "On (top-left corner)" : "Off",
-                                 icon: "chart.bar.xaxis") { showStats.toggle() },
+                                 icon: "chart.bar.xaxis") { showStats.toggle() }
+                ] + (serial.map { serial in [
+                    LauncherItem("touch", "Touch controls", detail: touchLayouts.detail(for: serial),
+                                 icon: "gamecontroller") { touchLayouts.cycle(title: serial) }
+                ] } ?? []) + [
                     LauncherItem("library", "Library", icon: "rectangle.stack") { menu = false; player.back() }
                 ], message: player.message, menu: true)
             }

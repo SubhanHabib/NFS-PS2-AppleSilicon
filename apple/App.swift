@@ -3,6 +3,9 @@ import Foundation
 import GameController
 import SwiftUI
 import RecompLauncherUI
+#if os(iOS) && HP2_NATIVE
+import RecompGamepadUI
+#endif
 import UniformTypeIdentifiers
 
 private func readDiscSectors(_ context:UnsafeMutableRawPointer?,_ offset:UInt64,_ out:UnsafeMutableRawPointer?,_ length:Int) -> Int {
@@ -233,6 +236,9 @@ struct LibraryView: View {
     @AppStorage("ps2SixtyHz") private var sixty = false
     @State private var picking = false
     @State private var pickingFolder = false
+    #if os(iOS) && HP2_NATIVE
+    @ObservedObject private var touchLayouts = TouchLayouts.shared
+    #endif
     var body: some View {
         Group {
             #if os(iOS) && HP2_NATIVE
@@ -310,6 +316,11 @@ struct LibraryView: View {
             rows.append(LauncherItem("sixty", "60 Hz (Europe discs)", detail: sixty ? "On (60 a second, like the USA game)" : "Off (50 a second, as the disc)",
                                      icon: "speedometer", group: "System") { sixty.toggle() })
         }
+        #if os(iOS)
+        rows.append(LauncherItem("touch", "Touch controls", detail: touchLayouts.detail(for: nil)
+                                 + " · each game can change it from its menu",
+                                 icon: "gamecontroller", group: "System") { touchLayouts.cycleDefault() })
+        #endif
         #endif
         return rows
     }

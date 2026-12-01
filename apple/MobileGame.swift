@@ -150,7 +150,7 @@ struct MobileGame: View {
                 TouchController(separatePanel: separate,
                                 inactive: hideTouchControls(separate: separate) || menu || phase != .active,
                                 labels: ["Triangle": "Back △", "Circle": "Help ○", "Cross": "Gas ×", "Square": "Brake □"],
-                                layout: touchLayouts.layout(for: serial), title: serial,
+                                title: serial,
                                 onInput: { buttons, lx, ly, rx, ry in
                     hp2_touch_input(RGPPlayStationButtons(buttons), RGPPlayStationAxis(lx), RGPPlayStationAxis(ly),
                                     RGPPlayStationAxis(rx), RGPPlayStationAxis(ry))
@@ -207,10 +207,7 @@ struct MobileGame: View {
                 ] : []) + [
                     LauncherItem("stats", "Performance stats", detail: showStats ? "On (top-left corner)" : "Off",
                                  icon: "chart.bar.xaxis") { showStats.toggle() }
-                ] + (serial.map { serial in [
-                    LauncherItem("touch", "Touch controls", detail: touchLayouts.detail(for: serial),
-                                 icon: "gamecontroller") { touchLayouts.cycle(title: serial) }
-                ] } ?? []) + [
+                ] + (serial.map { [LauncherItem.touchControls(title: $0)] } ?? []) + [
                     LauncherItem("library", "Library", icon: "rectangle.stack") { menu = false; player.back() }
                 ], message: player.message, menu: true)
             }

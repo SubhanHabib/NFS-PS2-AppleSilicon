@@ -317,9 +317,7 @@ struct LibraryView: View {
                                      icon: "speedometer", group: "System") { sixty.toggle() })
         }
         #if os(iOS)
-        rows.append(LauncherItem("touch", "Touch controls", detail: touchLayouts.detail(for: nil)
-                                 + " · each game can change it from its menu",
-                                 icon: "gamecontroller", group: "System") { touchLayouts.cycleDefault() })
+        rows.append(.touchControls(title: nil, group: "System"))
         #endif
         #endif
         return rows

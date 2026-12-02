@@ -233,6 +233,72 @@ int hp2_sixty_hz_disc(const char *serial) {
     const char *row=getenv("NFS_PS2_60HZ_ROW");
     return sixtyHzDisc(serial) && !(row && std::strcmp(row,"0")==0) ? 1 : 0;
 }
+// The game's own Widescreen option (Options, Video). Most Wanted and Underground 2 have one; Underground and Hot Pursuit 2 do not.
+// With it on, the game draws for a 16:9 screen into the same picture (anamorphic): a wider camera, its widescreen HUD and movies.
+// The app then shows the picture at 16:9 (hp2_widescreen). The app's "Widescreen" setting (hp2_set_widescreen) is written into
+// the game's option: at each field where they differ, so it also wins over the value the game loads from the memory card. A
+// change the player makes in the game's own menu (the option changes within kWidePress fields of a button press or release,
+// or a stick move) is taken as the new setting instead (hp2_widescreen_setting), so the two never fight. A change with no input
+// just before it (the game setting up its options, or loading them from the memory card) gets the setting written back.
+//  Most Wanted: FEDatabase at 0x56f3ec, its user profile at +28, the option word at profile +52 (option row 0x227978,
+//  label OPT_VIDEO_WIDESCREEN; read for the HUD 0x25f5cc, camera 0x20151c and movies 0x269c60).
+//  Underground 2: the word at 0x4f12dc (options 0x4f1290 +76; toggled at 0x200fb8, label at 0x20100c; read for the camera,
+//  HUD and drawing at 0x1b89f0, 0x1ccaa8, 0x1d1c2c, 0x1d5af0, 0x24eae4, 0x39d5d0).
+namespace {
+constexpr uint64_t kWidePress=15;
+std::atomic<int> wideWanted{-1};  // the app's setting: -1 leaves the game alone (Mac, tests), 0 off, 1 on
+std::atomic<int> wideShown{-1};   // the game's option at the last field: -1 not known (no such option, or not set up yet)
+struct WideState { int game=0, seen=-1; uint64_t pressed=0; uint16_t buttons=0; bool stick=false; } wide;
+int wideGame(const char *serial) {
+    if (!serial) return 0;
+    if (std::strcmp(serial,"SLES_535.59")==0) return 1;
+    if (std::strcmp(serial,"SLES_527.25")==0) return 2;
+    return 0;
+}
+// A guest pointer to a word in main memory, or nullptr.
+uint32_t *guestWord(uint32_t pointer) {
+    const uint32_t a=pointer&0x1fffffffu;
+    if (!pointer || (a&3) || a<0x100000u || a+4>ps2::kRamSize) return nullptr;
+    return reinterpret_cast<uint32_t *>(ps2::g_ram+a);
+}
+uint32_t *wideWord(int game) {
+    if (game==2) return guestWord(0x4f12dcu);
+    if (game!=1) return nullptr;
+    const uint32_t *fe=guestWord(0x56f3ecu);
+    const uint32_t *profile=fe ? guestWord(*fe+28) : nullptr;
+    return profile ? guestWord(*profile+52) : nullptr;
+}
+// Once a field on the guest thread, with the pad as the game reads it.
+void wideField(uint16_t buttons,const uint8_t *axes) {
+    if (!wide.game) return;
+    const uint64_t now=ps2::frame_count();
+    bool stick=false;
+    for (int i=0;i<4;i++) stick |= axes[i]<64 || axes[i]>192;
+    if (buttons!=wide.buttons || stick!=wide.stick) wide.pressed=now;
+    wide.buttons=buttons; wide.stick=stick;
+    uint32_t *word=wideWord(wide.game);
+    if (!word || *word>1) return;  // not set up yet: keep the last value
+    int value=int(*word);
+    if (wide.seen>=0 && value!=wide.seen && now-wide.pressed<=kWidePress && wideWanted.load()>=0) {
+        wideWanted.store(value);
+        fprintf(stderr,"[widescreen] the game's menu set %s at field %llu (input at %llu)\n",value ? "on" : "off",
+                (unsigned long long)now,(unsigned long long)wide.pressed);
+    }
+    const int wanted=wideWanted.load();
+    if (wanted>=0 && value!=wanted) {
+        *word=uint32_t(wanted);
+        fprintf(stderr,"[widescreen] %s written at field %llu (game had %s, last input at %llu)\n",wanted ? "on" : "off",
+                (unsigned long long)now,value ? "on" : "off",(unsigned long long)wide.pressed);
+        value=wanted;
+    }
+    wide.seen=value;
+    wideShown.store(value,std::memory_order_relaxed);
+}
+}
+int hp2_widescreen_disc(const char *serial) { return wideGame(serial) ? 1 : 0; }
+int hp2_widescreen(void) { return wideShown.load(std::memory_order_relaxed); }
+void hp2_set_widescreen(int value) { wideWanted.store(value<0 ? -1 : value ? 1 : 0); }
+int hp2_widescreen_setting(void) { return wideWanted.load(); }
 int hp2_play(const uint8_t *elf,size_t size,const char *iso,const char *card,
              uint64_t limit,HP2Video video,HP2Sound sound,char *detail,size_t capacity) {
     return hp2_play_reader(elf,size,iso,card,limit,video,sound,detail,capacity,0,nullptr,nullptr,NFS_BOOT_SERIAL);
@@ -382,6 +448,9 @@ int playSession(const uint8_t *elf,size_t size,const char *iso,const char *card,
 #if TARGET_OS_IPHONE
         polledPad=polled;
 #endif
+        uint8_t axes[4];
+        for (int i=0;i<4;i++) { const uint8_t local=uint8_t(screen>>(16+8*i)); axes[i]=local==128 ? uint8_t(physical>>(16+8*i)) : local; }
+        wideField(mask,axes);
         if (stopping.load()) { ps2::halt("Returned to the library"); return; }
         if (threaded) { ps2::post_present(); return; }
         uint32_t w,h;
@@ -389,6 +458,7 @@ int playSession(const uint8_t *elf,size_t size,const char *iso,const char *card,
     };
     ps2::set_audio_sink(sound ? std::function<void(const int16_t*,size_t)>(sound) : nullptr);
     controller=neutral; touch=neutral;  // stopping: cleared once per call (hp2_play_reader), so a stop between restarts holds
+    wide=WideState{}; wide.game=wideGame(serial); wideShown.store(-1);
     ps2::cold_start();
     hp2_temporal_reset();
     ps2::coverage={};

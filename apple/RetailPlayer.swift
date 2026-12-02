@@ -390,6 +390,19 @@ final class RetailOutput {
               UserDefaults.standard.bool(forKey: "ps2SixtyHz") ? 1 : 0)
         return activeSixty
     }
+    // "ps2Widescreen": the game's own Widescreen option (Most Wanted and Underground 2 have one). On by default on iPhone, off on
+    // iPad (App.swift). Written into the game at each start and when it changes; a change made in the game's own menu comes back
+    // as the setting (Bridge.cpp). The Mac leaves the game's option alone. The picture follows the running game (GamePictureShape).
+    static func widescreenDisc(_ serial: String) -> Bool { hp2_widescreen_disc(serial) != 0 }
+    static func applyWidescreen(_ serial: String) {
+        #if os(iOS)
+        let on = UserDefaults.standard.bool(forKey: "ps2Widescreen")
+        hp2_set_widescreen(on ? 1 : 0)
+        if widescreenDisc(serial) { NSLog("[settings] widescreen %@ for %@", on ? "on" : "off", serial) }
+        #else
+        hp2_set_widescreen(-1)
+        #endif
+    }
     static func applyScale() {
         guard activeScale == 0 else { return }
         if let text = ProcessInfo.processInfo.environment["PS2_SCALE"], let v = Int(text) { activeScale = max(1, min(maxScale, v)); return }
@@ -937,6 +950,28 @@ final class DiscRenderer:NSObject,MTKViewDelegate {
         if let pace { PaceLog.drawing(pace,frame) }
         cmd.commit();last=frame.number
         Self.presented+=1
+    }
+}
+
+// The picture's shape: 16:9 while the running game has its own Widescreen option on (it then draws for a wide screen into the
+// same picture), else 4:3. On iOS a change made in the game's own menu also becomes the "ps2Widescreen" setting.
+struct GamePictureShape:ViewModifier {
+    @State private var wide=false
+    func body(content:Content)->some View {
+        content.aspectRatio(wide ? 16/9 : 4/3,contentMode:.fit)
+            .task {
+                while !Task.isCancelled {
+                    let now=hp2_widescreen()==1
+                    if now != wide { wide=now; NSLog("[widescreen] picture %@",now ? "16:9" : "4:3") }
+                    #if os(iOS)
+                    let setting=hp2_widescreen_setting()
+                    if setting>=0,(setting==1) != UserDefaults.standard.bool(forKey:"ps2Widescreen") {
+                        UserDefaults.standard.set(setting==1,forKey:"ps2Widescreen")
+                    }
+                    #endif
+                    try? await Task.sleep(nanoseconds:250_000_000)
+                }
+            }
     }
 }
 

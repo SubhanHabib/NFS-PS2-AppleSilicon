@@ -63,6 +63,18 @@ enum PS2Settings {
             serial != nil && (value as? Bool) != RetailOutput.activeSixty ? "from the next game start" : nil
         }
         settings.add(sixty)
+
+        // Widescreen: the game's own option (Options, Video), which only Most Wanted and Underground 2 have. On, the game draws
+        // for 16:9 and the picture shows at 16:9; off, 4:3. Changing it here or in the game's menu changes both.
+        let wide = GameSetting(key: "ps2Widescreen", title: "Widescreen", values: [false, true],
+                               labels: ["Off (4:3)", "On (16:9)"], defaultValue: UIDevice.current.userInterfaceIdiom == .phone)
+        wide.icon = "rectangle.ratio.16.to.9"
+        wide.visible = { [weak player] serial in
+            guard let serial else { return player?.installed.contains { RetailOutput.widescreenDisc($0.serial) } ?? false }
+            return RetailOutput.widescreenDisc(serial)
+        }
+        wide.note = { _, serial in serial == nil ? "Most Wanted and Underground 2" : nil }
+        settings.add(wide)
     }
 }
 
@@ -123,6 +135,7 @@ struct MobileGame: View {
     @AppStorage("temporalUpscaling") private var metalFX = true
     @AppStorage("ps2Output") private var output = 0
     @AppStorage("ps2SixtyHz") private var sixty = false
+    @AppStorage("ps2Widescreen") private var widescreen = false
     @AppStorage(PerformanceStats.settingKey) private var showStats = false
     @ObservedObject private var settingsMenu = SettingsMenu.shared
     // NFS_PERF_STATS=1 (tests): show the stats without changing the saved setting.
@@ -135,7 +148,7 @@ struct MobileGame: View {
     private func toggleMetalFX() { if DiscSpatialScaler.supported { metalFX.toggle() } }
     private func nextOutput() { output = next(RetailOutput.outputChoices, after: output) }
     // Test only: NFS_PS2_TEST_MENU="SECONDS:STEP,..." works the game menu at those seconds after the game shows.
-    // Steps: open, close, scale, metalfx, output, sixty, reset (2x, MetalFX on, full screen, 60 Hz off). Each is logged as
+    // Steps: open, close, scale, metalfx, output, sixty, wide, reset (2x, MetalFX on, full screen, 60 Hz off). Each is logged as
     // "[menu-test]" so a screen capture can follow it.
     private func runMenuTest() async {
         guard let plan = ProcessInfo.processInfo.environment["NFS_PS2_TEST_MENU"] else { return }
@@ -152,12 +165,13 @@ struct MobileGame: View {
             case "metalfx": toggleMetalFX()
             case "output": nextOutput()
             case "sixty": sixty.toggle()
+            case "wide": widescreen.toggle()
             case "reset": scale = 2; metalFX = true; output = 0; sixty = false
             default: continue
             }
-            NSLog("[menu-test] t=%.1f step=%@ menu=%d render=%d metalfx=%d output=%d running=%d sixty=%d sixty-running=%d",
+            NSLog("[menu-test] t=%.1f step=%@ menu=%d render=%d metalfx=%d output=%d running=%d sixty=%d sixty-running=%d wide=%d",
                   Date().timeIntervalSince(start), String(parts[1]), menu ? 1 : 0, scale, metalFX ? 1 : 0, output,
-                  RetailOutput.activeScale, sixty ? 1 : 0, RetailOutput.activeSixty ? 1 : 0)
+                  RetailOutput.activeScale, sixty ? 1 : 0, RetailOutput.activeSixty ? 1 : 0, widescreen ? 1 : 0)
         }
     }
     private func hideTouchControls(separate: Bool) -> Bool {
@@ -178,7 +192,7 @@ struct MobileGame: View {
         ZStack {
             GameControllerSurface {
                 DiscScreen { player.message = $0 }
-                    .aspectRatio(4/3, contentMode: .fit)
+                    .modifier(GamePictureShape())
             } controls: { separate in
                 TouchController(separatePanel: separate,
                                 inactive: hideTouchControls(separate: separate) || menu || phase != .active,
@@ -219,6 +233,8 @@ struct MobileGame: View {
         }
         .onChange(of: phase) { hardware.suspended = $0 != .active || menu; holdGuest(menu: menu, phase: $0) }
         .onChange(of: menu) { hardware.suspended = $0 || phase != .active; holdGuest(menu: $0, phase: phase) }
+        // The Widescreen setting (this menu, the library or the game's own menu) goes into the running game.
+        .onChange(of: widescreen) { hp2_set_widescreen($0 ? 1 : 0) }
         .overlay {
             if showStats || Self.forceStats { PerformanceStats().allowsHitTesting(false) }
         }

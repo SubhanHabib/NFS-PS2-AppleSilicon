@@ -101,6 +101,7 @@ final class Player: ObservableObject {
             let compact = disc.compressed == true ? try Disc(iso) : nil
             buttons=0; axis=128; retailRunning=true; current=disc; message=""; stats="Booting from disc…"
             let sixty=RetailOutput.applySixtyHz(disc.serial)
+            RetailOutput.applyWidescreen(disc.serial)
             do { try RetailOutput.shared.reset(pal:disc.serial.hasPrefix("SLES") && !sixty) } catch { message="Audio output: "+error.localizedDescription }
             connect()
             disableTemporal()
@@ -351,7 +352,7 @@ struct LibraryView: View {
                     }
                     #if os(macOS) && HP2_NATIVE
                     if current.id != "sdk-fixture" {
-                        DiscScreen { player.message=$0 }.aspectRatio(4/3,contentMode:.fit)
+                        DiscScreen { player.message=$0 }.modifier(GamePictureShape())
                         HStack { PadKey(label:"Left") { player.key(0x80,$0); player.analog($0 ? -1:0) }; PadKey(label:"Right") { player.key(0x20,$0); player.analog($0 ? 1:0) }
                             PadKey(label:"Brake □") { player.key(0x8000,$0) }; PadKey(label:"Gas ×") { player.key(0x4000,$0) } }
                         HStack { PadKey(label:"Up") { player.key(0x10,$0) }; PadKey(label:"Down") { player.key(0x40,$0) }
@@ -383,10 +384,17 @@ struct NFSApp: App {
         // Only the default changes: a saved choice (the row was tapped) still wins over a registered default.
         #if os(iOS)
         let sixtyDefault = true
+        // Widescreen (the game's own option, Most Wanted and Underground 2): on by default on iPhone, whose screen is wider
+        // than 16:9; off on iPad, whose screen is near 4:3. A saved choice wins, as for 60 Hz.
+        let wideDefault = UIDevice.current.userInterfaceIdiom == .phone
         #else
         let sixtyDefault = false
+        let wideDefault = false
         #endif
-        d.register(defaults:["temporalUpscaling":true,"internalScale":2,"ps2Output":0,"ps2SixtyHz":sixtyDefault])
+        d.register(defaults:["temporalUpscaling":true,"internalScale":2,"ps2Output":0,"ps2SixtyHz":sixtyDefault,
+                             "ps2Widescreen":wideDefault])
+        // Test only: NFS_PS2_TEST_WIDESCREEN=0 or 1 saves that Widescreen choice first.
+        if let t = ProcessInfo.processInfo.environment["NFS_PS2_TEST_WIDESCREEN"] { d.set(t == "1",forKey:"ps2Widescreen") }
         NSLog("[settings] 60 Hz default %@, saved %@", sixtyDefault ? "on" : "off",
               d.persistentDomain(forName:Bundle.main.bundleIdentifier ?? "")?["ps2SixtyHz"].map { "\($0)" } ?? "none")
         // Test only: NFS_PS2_TEST_STORED_SCALE=N saves Render N first, as an older build could have left it.

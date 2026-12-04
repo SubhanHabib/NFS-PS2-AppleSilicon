@@ -101,8 +101,16 @@ Known issues:
 | Underground 2 (Europe) | iPad Pro M4 | 2× (1024×888) | On | 60 Hz | 60.0 |
 | Underground 2 (Europe) | iPad Pro M4 | 3× (1536×1332) | On | 60 Hz | 60.0 |
 | Underground (Europe) | iPad Pro M4 | 2× (1024×888) | On | 60 Hz | 60.0 |
+| Hot Pursuit 2 (USA) | iPhone 16 Pro | 2× | Off | 60 Hz | 59.9 |
+| Most Wanted (Europe) | iPhone 16 Pro | 2× | Off | 50 Hz | 50.0 |
+| Most Wanted (Europe) | iPhone 16 Pro | 2× | Off | 60 Hz | 60.0 |
+| Most Wanted (Europe) | iPhone 16 Pro | 3× | Off | 50 Hz | 50.0 |
+| Underground 2 (Europe) | iPhone 16 Pro | 2× | Off | 50 Hz | 50.0 |
+| Underground (Europe) | iPhone 16 Pro | 2× | Off | 50 Hz | 50.0 |
 
 Measured on 2 December 2026 with the release build, in a race, over 20 to 120 seconds each. On iPhone and iPad the 60 Hz option is on by default for Europe discs. The 50 Hz row has it switched off. The device was cool.
+
+The iPhone rows come from earlier builds: build 20 (24 November 2026) at 50 Hz, and build 30 (26 November) for Most Wanted at 60 Hz. MetalFX was off by default then. Most Wanted at 60 Hz held 60.0 for about 9 minutes, then dipped to about 53 once the phone was hot. At 3× the graphics chip was nearly full.
 
 ## Build it yourself
 

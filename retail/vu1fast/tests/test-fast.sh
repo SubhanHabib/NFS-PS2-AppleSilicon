@@ -5,7 +5,7 @@
 #   test_unpack: the two UNPACK codes PS2_VIFGIF picks between, every table entry: new (runtime/vif_neon.hpp) against old
 #                (the plain loop and tables of the REFERENCE vif.cpp itself, taken out of it here).
 # REFERENCE = the ps2-native-recomp tree the retail build uses.
-F=${0:A:h:h}; R=${REFERENCE:-/Users/subs/Test/NFS/PS2-maintainer/upstream/hp2/.local/ps2-native-recomp}/runtime; out=${1:-${TMPDIR:-/tmp}}
+F=${0:A:h:h}; R=${REFERENCE:?set REFERENCE to the ps2-native-recomp checkout}/runtime; out=${1:-${TMPDIR:-/tmp}}
 clang++ -std=c++20 -O2 -ffp-contract=off -DPS2_VU_ARM_FAST=1 -Dps2=hp2_ps2 -Dvuops=vuops_fast -I$F -I$R/include -I$R/src \
   $F/tests/test_fast.cpp $F/tests/stubs.cpp -o $out/test_fast && $out/test_fast ${2:-20000000}; rc=$?; rm -f $out/test_fast
 [ $rc = 0 ] || exit $rc

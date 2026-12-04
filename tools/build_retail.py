@@ -41,7 +41,8 @@ def build(work,sdk,jobs,modules=None,metal=True):
     if 'NFS_PCSX2' in os.environ: args.append('-DNFS_PCSX2='+os.environ['NFS_PCSX2'])
     if sdk!='macosx':
         sysroot=subprocess.check_output(['xcrun','--sdk',sdk,'--show-sdk-path'],text=True).strip()
-        args+=['-DCMAKE_SYSTEM_NAME=iOS','-DCMAKE_OSX_SYSROOT='+sysroot,'-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0']
+        tv=sdk.startswith('appletv')  # Apple TV: same arm64 runtime, tvOS 27.1 sysroot (MetalFX needs 27.1)
+        args+=['-DCMAKE_SYSTEM_NAME='+('tvOS' if tv else 'iOS'),'-DCMAKE_OSX_SYSROOT='+sysroot,'-DCMAKE_OSX_DEPLOYMENT_TARGET='+('27.1' if tv else '16.0')]
     else: args+=['-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0']
     run(*args)
     run('cmake','--build',path,'--parallel',str(jobs))
@@ -50,7 +51,7 @@ def build(work,sdk,jobs,modules=None,metal=True):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('work',type=external)
-    parser.add_argument('sdk',choices=['prepare','macosx','iphoneos','iphonesimulator'])
+    parser.add_argument('sdk',choices=['prepare','macosx','iphoneos','iphonesimulator','appletvos','appletvsimulator'])
     parser.add_argument('-j',type=int,default=4)
     parser.add_argument('--metal-gs',action=argparse.BooleanOptionalAction,default=True,help='Build the Metal GS rasterizer (default); disable for a software-only reference build')
     parser.add_argument('--pal',action='store_true',help='Link all three prepared PAL modules with the HP2 runtime')

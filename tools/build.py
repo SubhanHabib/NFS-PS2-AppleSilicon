@@ -12,7 +12,7 @@ import zipfile
 from prepare import ROOT, external, run
 from pal_revisions import catalog as pal_catalog
 
-BUILD_NUMBER = '32'
+BUILD_NUMBER = '37'
 
 
 def make_icon(path, original):
@@ -74,8 +74,11 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
                     ENABLE_USER_SCRIPT_SANDBOXING='YES',ENABLE_HARDENED_RUNTIME='NO',CODE_SIGN_IDENTITY='-',CODE_SIGN_STYLE='Manual',
                     ENABLE_DEBUG_DYLIB='NO',SWIFT_EMIT_LOC_STRINGS='NO')
     pcsx2_shaders = {}
+    # Apple TV (tvOS): only when building for it, so the iOS and Mac projects stay exactly as they were.
+    tv = (sdk or '').startswith('appletv')
+    platforms = ['macosx', 'iphonesimulator', 'iphoneos'] + ([sdk] if tv else [])
     if hp2:
-        for platform in ('macosx', 'iphonesimulator', 'iphoneos'):
+        for platform in platforms:
             cache = work/'retail'/(('combined-' if modules else 'strict-')+platform)/'CMakeCache.txt'
             if cache.exists():
                 backend = next((line.partition('=')[2] for line in cache.read_text().splitlines()
@@ -99,7 +102,7 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
                           + '*'*100, flush=True)
         settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS']='$(inherited) HP2_NATIVE'
         archives=[work/'retail'/(('combined-' if modules else 'strict-')+platform)/'libhp2native.a'
-                  for platform in ['macosx','iphonesimulator','iphoneos']]
+                  for platform in platforms]
         if modules and len(modules)<3:
             if sdk != 'iphoneos': raise ValueError('Partial catalogs are used for device size measurements')
             archives[-1]=work/'validation/pal-sizes'/('+'.join(modules)+'.a')
@@ -114,7 +117,7 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
                 run('xcodebuild','-create-xcframework',*[arg for path in archives for arg in ('-library',path)],'-output',staged)
                 staged.rename(framework)
     targets = {}
-    for name,platform in [('Mobile','iOS'),('Desktop','macOS')]:
+    for name,platform in [('Mobile','iOS'),('Desktop','macOS')] + ([('TV','tvOS')] if tv else []):
         info = dict(CFBundleDocumentTypes=[dict(CFBundleTypeName='PS2 disc image',CFBundleTypeRole='Viewer',
                         LSHandlerRank='Alternate',LSItemContentTypes=['public.iso-image','org.nfsrecomp.ps2.iso','org.nfsrecomp.ps2.cso'])],
                     CFBundleVersion=BUILD_NUMBER,UTImportedTypeDeclarations=[
@@ -124,35 +127,43 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
         if platform == 'iOS':
             info.update(UILaunchScreen={},UIFileSharingEnabled=True,CADisableMinimumFrameDurationOnPhone=True,LSSupportsOpeningDocumentsInPlace=True,
                         UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait','UIInterfaceOrientationPortraitUpsideDown','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'])
+        if platform == 'tvOS':
+            # The remote's Menu/Back press and the game controllers go to the game, not to the Home screen.
+            info.update(UILaunchScreen={},GCSupportsControllerUserInteraction=True,
+                        GCSupportedGameControllers=[dict(ProfileName='ExtendedGamepad'),dict(ProfileName='MicroGamepad')])
         resources = []
-        shaders = pcsx2_shaders.get('macosx' if platform == 'macOS' else 'iphoneos')
+        shaders = pcsx2_shaders.get({'macOS':'macosx','iOS':'iphoneos'}.get(platform, sdk))
         if shaders and shaders.exists(): resources.append(source(shaders,buildPhase='resources'))
         # PCSX2's pipeline keys seen in earlier runs: made ahead at start, so no draw waits for a shader compile.
-        keys = ROOT/'pcsx2gs/pipelines'/('mac' if platform == 'macOS' else 'ios')/'pcsx2gs-pipelines.txt'
+        keys = ROOT/'pcsx2gs/pipelines'/{'macOS':'mac','iOS':'ios'}.get(platform, 'tvos')/'pcsx2gs-pipelines.txt'
         if shaders and shaders.exists() and keys.exists(): resources.append(source(keys,buildPhase='resources'))
         dependencies = [dict(framework=str(framework), embed=False)] if hp2 else []
         dependencies.append(dict(package='RecompGamepad', product='RecompLauncherUI'))
+        dependencies.append(dict(package='RecompSaves', product='RecompSaves'))  # cross-device saves
+        dependencies.append(dict(package='RecompSaves', product='RecompSavesUI'))  # the launcher's "Sync saves" row
         if platform == 'macOS':
             icns = project/'TwinRings.icns'
             make_icon(icns,icon)
             resources.append(source(icns,buildPhase='resources'))
             info['CFBundleIconFile'] = 'TwinRings'
         else:
-            resources.append(source(assets))
+            if platform == 'iOS': resources.append(source(assets))  # tvOS needs a layered icon set; none yet
             if hp2:
                 dependencies.extend(dict(package='RecompGamepad', product=p) for p in ['RecompGamepadUI','RecompGamepadCore'])
         targets[name] = dict(type='application',platform=platform,sources=common+resources,
                              dependencies=dependencies,
                              info=dict(path=f'{name}.plist',properties=info),settings=dict(base=dict(settings,
-                             TARGETED_DEVICE_FAMILY='1,2',SUPPORTS_MACCATALYST='NO')))
+                             TARGETED_DEVICE_FAMILY='3' if platform == 'tvOS' else '1,2',SUPPORTS_MACCATALYST='NO',
+                             **(dict(ASSETCATALOG_COMPILER_APPICON_NAME='') if platform == 'tvOS' else {}))))
     targets['PickerTests'] = dict(type='bundle.ui-testing',platform='iOS',sources=[source(ROOT/'Tests/PickerTests.swift')],
                                   dependencies=[dict(target='Mobile')],settings=dict(base=dict(PRODUCT_BUNDLE_IDENTIFIER='org.nfsrecomp.ps2.uitests',
                                   GENERATE_INFOPLIST_FILE='YES',TEST_TARGET_NAME='Mobile',SWIFT_VERSION='5.0')))
-    schemes = {name:dict(build=dict(targets={name:'all'})) for name in ['Mobile','Desktop']}
+    schemes = {name:dict(build=dict(targets={name:'all'})) for name in ['Mobile','Desktop'] + (['TV'] if tv else [])}
     schemes['Mobile']['test'] = dict(targets=['PickerTests'])
-    config = dict(name='NFSPS2',options=dict(deploymentTarget=dict(iOS='16.0',macOS='13.0'),createIntermediateGroups=False),
+    config = dict(name='NFSPS2',options=dict(deploymentTarget=dict(iOS='16.0',macOS='13.0',tvOS='27.1'),createIntermediateGroups=False),
                   targets=targets,schemes=schemes)
-    config['packages'] = {'RecompGamepad': {'path': str(ROOT.parent/'RecompGamepad')}}
+    config['packages'] = {'RecompGamepad': {'path': str(ROOT.parent/'RecompGamepad')},
+                          'RecompSaves': {'path': str(ROOT.parent/'RecompSaves')}}
     path = project/'project.json'
     path.write_text(json.dumps(config,indent=2))
     run('xcodegen','generate','--spec',path,'--project',project)
@@ -180,20 +191,20 @@ def archive(bundle, dest):
 
 def build(work, sdk, baseline, hp2=False, modules=()):
     project = spec(work, baseline, hp2, sdk, modules)
-    platform = {'iphoneos':'iOS','iphonesimulator':'iOS Simulator','macosx':'macOS'}[sdk]
-    scheme = 'Desktop' if sdk=='macosx' else 'Mobile'
+    platform = {'iphoneos':'iOS','iphonesimulator':'iOS Simulator','macosx':'macOS','appletvos':'tvOS','appletvsimulator':'tvOS Simulator'}[sdk]
+    scheme = 'Desktop' if sdk=='macosx' else 'TV' if sdk.startswith('appletv') else 'Mobile'
     dd = project/'DerivedData'
     cmd = ['xcodebuild','-quiet','-project',project/'NFSPS2.xcodeproj','-scheme',scheme,'-derivedDataPath',dd,
            '-configuration','Release','-sdk',sdk,'-destination','generic/platform='+platform]
-    if sdk=='iphoneos':
+    if sdk in ('iphoneos','appletvos'):
         cmd.append('CODE_SIGNING_ALLOWED=NO')
     run(*cmd,'build')
     products = dd/'Build/Products'/('Release' if sdk=='macosx' else 'Release-'+sdk)
     bundle = products/'NFSPS2.app'
     out = work/('baseline-products' if baseline else 'products')
     out.mkdir(exist_ok=True)
-    if sdk=='iphoneos':
-        archive(bundle,out/'NFS-PS2-unsigned.ipa')
+    if sdk in ('iphoneos','appletvos'):
+        archive(bundle,out/('NFS-PS2-unsigned.ipa' if sdk=='iphoneos' else 'NFS-PS2-tvOS-unsigned.ipa'))
     else:
         dest = out/sdk/'NFSPS2.app'
         dest.parent.mkdir(exist_ok=True)
@@ -206,7 +217,7 @@ def build(work, sdk, baseline, hp2=False, modules=()):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('private_directory',type=external)
-    p.add_argument('--sdk',choices=['iphoneos','iphonesimulator','macosx','all'],default='all')
+    p.add_argument('--sdk',choices=['iphoneos','iphonesimulator','macosx','appletvos','appletvsimulator','all'],default='all')
     p.add_argument('--hp2',action='store_true',help='Link the private prebuilt US HP2 module')
     p.add_argument('--pal',action='store_true',help='Link the verified PAL startup previews and USA HP2')
     p.add_argument('--baseline',action='store_true',help='Measure shared launcher with no linked guest revision')

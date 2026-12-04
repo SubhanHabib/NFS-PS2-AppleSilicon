@@ -162,9 +162,14 @@ actor Library {
 
     // A paired maintainer can verify a completed transfer on the device itself.
     func verifyInstalledImages() throws {
+        #if os(tvOS)  // no "important usage" figure on tvOS
+        let storage=try root.resourceValues(forKeys:[.volumeAvailableCapacityKey])
+        let available=["immediate":Int64(storage.volumeAvailableCapacity ?? 0)]
+        #else
         let storage=try root.resourceValues(forKeys:[.volumeAvailableCapacityKey,.volumeAvailableCapacityForImportantUsageKey])
         let available=["immediate":Int64(storage.volumeAvailableCapacity ?? 0),
                        "important":storage.volumeAvailableCapacityForImportantUsage ?? 0]
+        #endif
         try JSONEncoder().encode(available).write(to:root.appendingPathComponent("available-storage.json"),options:.atomic)
         let revisions = try catalog()
         var verified: [String:String] = [:]

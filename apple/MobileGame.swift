@@ -1,4 +1,4 @@
-#if os(iOS) && HP2_NATIVE
+#if (os(iOS) || os(tvOS)) && HP2_NATIVE
 import GameController
 import SwiftUI
 import RecompLauncherUI
@@ -6,6 +6,7 @@ import RecompGamepadUI
 import RecompGamepadCore
 import UIKit
 
+#if os(iOS)
 final class GameOrientation: NSObject, UIApplicationDelegate {
     static var allowed: UIInterfaceOrientationMask = .all
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
@@ -21,6 +22,7 @@ final class GameOrientation: NSObject, UIApplicationDelegate {
         }
     }
 }
+#endif
 
 // The picture settings, declared once for RecompGamepad's shared settings list. The launcher
 // shows them before a game and the game menu during one; both change the same saved values,
@@ -211,19 +213,25 @@ struct MobileGame: View {
             }
         }
         .ignoresSafeArea()
+        #if os(iOS)
         .statusBarHidden(true)
+        #endif
         .persistentSystemOverlays(.hidden)
         .onAppear {
             // A game controller does not count as touching the screen: keep the device awake while playing.
             UIApplication.shared.isIdleTimerDisabled = true
+            #if os(iOS)
             if UIDevice.current.userInterfaceIdiom == .pad { GameOrientation.set(.landscape) }
+            #endif
             connect()
         }
         .task { await runMenuTest() }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             hardware.detach()
+            #if os(iOS)
             GameOrientation.set(.all)
+            #endif
         }
         .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in connect() }
         .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in connect() }

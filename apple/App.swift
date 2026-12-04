@@ -3,7 +3,9 @@ import Foundation
 import GameController
 import SwiftUI
 import RecompLauncherUI
-#if os(iOS) && HP2_NATIVE
+import RecompSaves
+import RecompSavesUI
+#if (os(iOS) || os(tvOS)) && HP2_NATIVE
 import RecompGamepadUI
 #endif
 import UniformTypeIdentifiers
@@ -98,6 +100,14 @@ final class Player: ObservableObject {
                 ? FileManager.default.temporaryDirectory.appendingPathComponent("test-card-\(UUID().uuidString).ps2")
                 : data.1.appendingPathComponent("card.ps2")
             if card.path.hasPrefix(FileManager.default.temporaryDirectory.path) { NSLog("PS2DRIVE new empty test card %@", card.lastPathComponent) }
+            // Cross-device saves: bring in newer saves from another device before the game opens its card, then
+            // send this card out while it plays (when it has settled) and when the session ends. Test cards stay local.
+            let saveSlot = "ps2.\(disc.id)", syncing = !card.path.hasPrefix(FileManager.default.temporaryDirectory.path)
+            if syncing {
+                stats = "Syncing saves…"
+                let synced = await RecompSaveSync.shared.prepareAsking(slot: saveSlot, directory: data.1)
+                NSLog("RecompSaves %@: %@", saveSlot, synced.message)
+            }
             let compact = disc.compressed == true ? try Disc(iso) : nil
             buttons=0; axis=128; retailRunning=true; current=disc; message=""; stats="Booting from disc…"
             let sixty=RetailOutput.applySixtyHz(disc.serial)
@@ -132,8 +142,10 @@ final class Player: ObservableObject {
                     thread.start()
                 }
             }
+            if syncing { RecompSaveSync.shared.watch(slot: saveSlot, directory: data.1) }
             Task {
                 let reason=await reasonTask.value
+                if syncing { RecompSaveSync.shared.stopWatching(slot: saveSlot, directory: data.1) }
                 retailRunning=false
                 RetailOutput.shared.close()
                 if current?.id==disc.id { message=reason; stats="Session ended" }
@@ -166,7 +178,7 @@ final class Player: ObservableObject {
     private func attachController() {
         for controller in GCController.controllers() {
             #if HP2_NATIVE
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             if current != nil && current?.id != "sdk-fixture" { continue }
             #else
             if current != nil && current?.id != "sdk-fixture",let pad=controller.extendedGamepad {
@@ -237,12 +249,12 @@ struct LibraryView: View {
     @AppStorage("ps2SixtyHz") private var sixty = false
     @State private var picking = false
     @State private var pickingFolder = false
-    #if os(iOS) && HP2_NATIVE
+    #if (os(iOS) || os(tvOS)) && HP2_NATIVE
     @ObservedObject private var settingsMenu = SettingsMenu.shared
     #endif
     var body: some View {
         Group {
-            #if os(iOS) && HP2_NATIVE
+            #if (os(iOS) || os(tvOS)) && HP2_NATIVE
             if player.current != nil && player.current?.id != "sdk-fixture" { MobileGame(player:player) }
             else { libraryContent }
             #else
@@ -250,7 +262,7 @@ struct LibraryView: View {
             #endif
         }
         .task {
-            #if os(iOS) && HP2_NATIVE
+            #if (os(iOS) || os(tvOS)) && HP2_NATIVE
             PS2Settings.register(player: player)
             #endif
             await player.refresh()
@@ -258,7 +270,7 @@ struct LibraryView: View {
                 do { try await player.library.verifyInstalledImages() }
                 catch { player.message = error.localizedDescription }
             }
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             if ProcessInfo.processInfo.environment["NFS_PS2_TEST_DRIVE"]=="1",player.current==nil,!player.busy {
                 let selected=ProcessInfo.processInfo.environment["NFS_PS2_TEST_REVISION"] ?? "hp2-us-v100"
                 if let disc=player.installed.first(where:{$0.id==selected}) { player.play(disc) }
@@ -280,7 +292,7 @@ struct LibraryView: View {
         .onOpenURL { url in if url.isFileURL { player.pick(.success(url)) } }
         #if os(iOS)
         .background(DiscPicker(showing:$picking,folder:pickingFolder,result:player.pick).frame(width:0,height:0))
-        #else
+        #elseif os(macOS)
         .fileImporter(isPresented:$picking,allowedContentTypes:pickingFolder ? [.folder] : [.data],onCompletion:player.pick)
         #endif
     }
@@ -297,11 +309,14 @@ struct LibraryView: View {
                 ? LauncherItem(disc.imageSHA256, disc.title, detail: "Disc imported · Native gameplay in development")
                 : LauncherItem(disc.imageSHA256, "Play " + disc.title, detail: disc.serial + (disc.preview == true ? " · Preview" : ""), playable: true) { player.play(disc) }
         }
+        #if !os(tvOS)  // tvOS has no document picker: discs come in another way (not built yet)
         rows.append(LauncherItem("image", "Choose disc image", icon: "opticaldiscdrive") { pickingFolder = false; picking = true })
         rows.append(LauncherItem("folder", "Choose extracted folder", icon: "folder") { pickingFolder = true; picking = true })
-        #if HP2_NATIVE && os(iOS)
+        #endif
+        #if HP2_NATIVE && (os(iOS) || os(tvOS))
         // Picture settings, 60 Hz, performance stats and touch controls; the game menu shows the same list.
         rows += LauncherItem.settings(title: nil, inGame: false)
+        if let row = LauncherItem.syncSavesFolder { rows.append(row) }  // saves on other devices
         #elseif HP2_NATIVE
         rows.append(LauncherItem("scale", "Render resolution", detail: RetailOutput.renderName(scale)
                                  + (RetailOutput.activeScale > 0 && RetailOutput.activeScale != scale ? " · after the app restarts" : ""),
@@ -343,9 +358,15 @@ struct LibraryView: View {
                         .font(.footnote).accessibilityIdentifier("frameState")
                     Button("Test sound") { player.sound() }.buttonStyle(.bordered)
                     HStack {
-                        Button("Left") { player.move(-1) }.keyboardShortcut(.leftArrow,modifiers:[])
+                        Button("Left") { player.move(-1) }
+                        #if !os(tvOS)
+                            .keyboardShortcut(.leftArrow,modifiers:[])
+                        #endif
                         Button("Center") { player.move(0) }
-                        Button("Right") { player.move(1) }.keyboardShortcut(.rightArrow,modifiers:[])
+                        Button("Right") { player.move(1) }
+                        #if !os(tvOS)
+                            .keyboardShortcut(.rightArrow,modifiers:[])
+                        #endif
                         Spacer()
                         Button("Save") { player.store() }.buttonStyle(.borderedProminent)
                     }.buttonStyle(.bordered)
@@ -367,7 +388,12 @@ struct LibraryView: View {
                     }
                     #endif
                 }
-                if !player.message.isEmpty { Text(player.message).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
+                if !player.message.isEmpty {
+                    Text(player.message).font(.callout).foregroundStyle(.secondary)
+                    #if !os(tvOS)
+                        .textSelection(.enabled)
+                    #endif
+                }
             }.frame(maxWidth:560,alignment:.leading).padding(24).frame(maxWidth:.infinity)
         }
     }
@@ -382,7 +408,7 @@ struct NFSApp: App {
         // Build 31: on by default on iPhone too. Build 30 on the iPhone 16 Pro, 2x, 60 Hz, link 60: MW pursuit 60.0 fields/s
         // for 3 min, 0 sound gaps; MW race held 60 until about 9 min (about 100 s at "serious" heat), then 52-56 for a few s.
         // Only the default changes: a saved choice (the row was tapped) still wins over a registered default.
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         let sixtyDefault = true
         // Widescreen (the game's own option, Most Wanted and Underground 2): on by default on iPhone, whose screen is wider
         // than 16:9; off on iPad, whose screen is near 4:3. A saved choice wins, as for 60 Hz.

@@ -5,7 +5,7 @@ import Foundation
 import MetalKit
 import QuartzCore
 import SwiftUI
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 import RecompGamepadUI   // performance stats overlay (iPhone and iPad)
 #endif
 
@@ -295,7 +295,7 @@ enum Pacing {
     private static let startLock=NSLock()
     private static var start=0.0
     static func mode(pal:Bool)->PacingMode {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         guard DiscRenderer.usesLink else { return .old }
         if !cycle.isEmpty {
             let now=CACurrentMediaTime()
@@ -395,7 +395,7 @@ final class RetailOutput {
     // as the setting (Bridge.cpp). The Mac leaves the game's option alone. The picture follows the running game (GamePictureShape).
     static func widescreenDisc(_ serial: String) -> Bool { hp2_widescreen_disc(serial) != 0 }
     static func applyWidescreen(_ serial: String) {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         let on = UserDefaults.standard.bool(forKey: "ps2Widescreen")
         hp2_set_widescreen(on ? 1 : 0)
         if widescreenDisc(serial) { NSLog("[settings] widescreen %@ for %@", on ? "on" : "off", serial) }
@@ -442,7 +442,7 @@ final class RetailOutput {
         NSLog("[pacing] %@ (%@), lead %@%@",mode.name,pal ? "PAL" : "60 Hz",
               mode.autoLead ? "auto (now \(String(format:"%.1f",mode.leadTime*1000)) ms)" : String(format:"%.1f ms",mode.leadTime*1000),
               Pacing.cycle.isEmpty ? "" : " cycle \(Pacing.cycle.map { $0.name }.joined(separator:",")) every \(Int(Pacing.cycleSeconds)) s")
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         try? AVAudioSession.sharedInstance().setPreferredSampleRate(SoundClock.rate)
         try? AVAudioSession.sharedInstance().setPreferredIOBufferDuration(0.01)
         #endif
@@ -468,7 +468,7 @@ final class RetailOutput {
         if value { engine?.pause() } else if let engine,!engine.isRunning { try? engine.start() }
         presentationTime=0; previousPicture=0
     }
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     // Capture the actual wall-clock playback mix during simulator validation.
     // This includes any silence that the output node supplied on underrun.
     func captureOutput() {
@@ -487,7 +487,7 @@ final class RetailOutput {
     }
     #endif
     func push(_ p:UnsafePointer<Int16>,_ frames:Int) {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         SimulatorDrive.shared.sound(p,frames)
         #endif
         sound.push(p,frames)
@@ -497,7 +497,7 @@ final class RetailOutput {
         // Build 19: this picture is ready, so the shared work interval ends here (Bridge.h).
         hp2_field_done()
         pause.lock(); while paused { pause.wait() }; pause.unlock()
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         PerformanceStats.gameFrame()
         #endif
         // CACurrentMediaTime: the display link's clock (the same clock as systemUptime, which Build 25 used).
@@ -538,7 +538,7 @@ final class RetailOutput {
         // The next picture is due as many fields after this one as this one came after the last (1 to 4).
         hp2_field_start(Double(min(gap,4))*period)
         if bench { report(n) }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         // Maintainer replay (NFS_PS2_TEST_DRIVE, inert otherwise), after the wait in every mode (as in Build 25), so the
         // test pad reaches the guest at the same point. With deferred readback on a device the drive gets no pixels.
         SimulatorDrive.shared.video(n,p,w,h)
@@ -564,7 +564,7 @@ final class RetailOutput {
                 if let mapped=hp2_map_display(job.handle) {
                     let plane=offset > 0 ? Data(bytes:mapped.advanced(by:offset),count:bytes) : nil
                     let pixels=Data(bytes:mapped,count:bytes)
-                    #if os(iOS)
+                    #if os(iOS) || os(tvOS)
                     SimulatorDrive.shared.copied(n,pixels,w,h)
                     #endif
                     publish(pixels,w,h,n,plane,jitter,due:due,slot:slot,early:early)
@@ -596,7 +596,7 @@ final class RetailOutput {
         frame.published=CACurrentMediaTime()
         videoLock.lock(); latest=frame; videoLock.unlock()
         if PaceLog.on { PaceLog.published(n,replacing:old?.number) }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         // Build 26 "early": draw it now (this is the copy queue), not at the next link tick.
         if early { DiscRenderer.drawEarly(frame) }
         #endif
@@ -781,13 +781,13 @@ final class DiscRenderer:NSObject,MTKViewDelegate {
     static let rateMode=ProcessInfo.processInfo.environment["NFS_PS2_RATE"] ?? "100"
     static let rate60=ProcessInfo.processInfo.environment["NFS_PS2_RATE60"] ?? "60"
     static var usesLink:Bool {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         return rateMode != "old"
         #else
         return false
         #endif
     }
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     // Build 26: r60 (Pacing "r60") asks for 60/60/60.
     static func rateRange(pal:Bool,r60:Bool=false)->CAFrameRateRange {
         if !pal && r60 { return CAFrameRateRange(minimum:60,maximum:60,preferred:60) }
@@ -845,7 +845,7 @@ final class DiscRenderer:NSObject,MTKViewDelegate {
             return (drawable,pass,view.drawableSize)
         }
     }
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     // Build 26 "early", on the copy queue: draw the picture now, to be shown at the refresh after the vsync its field
     // was locked to (8.3 ms after it on the 120 Hz screen; 16.7 if the screen runs at 60).
     static func drawEarly(_ frame:GuestPicture) {
@@ -893,7 +893,7 @@ final class DiscRenderer:NSObject,MTKViewDelegate {
             scaler=enabled ? DiscSpatialScaler(device:gpu,width:frame.width,height:frame.height,target:target) : nil
             NSLog("[display] picture %dx%d, screen %dx%d, MetalFX %@",frame.width,frame.height,drawable.texture.width,drawable.texture.height,
                   scaler != nil ? "on to \(Int(target.width))x\(Int(target.height))" : "off")
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             PerformanceStats.setDetail("\(frame.width)×\(frame.height) (\(RetailOutput.activeScale)×) → " + (scaler != nil
                 ? "MetalFX Spatial \(Int(target.width))×\(Int(target.height))" : "\(drawable.texture.width)×\(drawable.texture.height), no MetalFX"))
             #endif
@@ -919,7 +919,7 @@ final class DiscRenderer:NSObject,MTKViewDelegate {
         cmd.addCompletedHandler { c in
             let busy=c.gpuEndTime-c.gpuStartTime
             Self.gpuLock.lock(); Self.gpuSeconds+=max(0,busy); Self.gpuDraws+=1; Self.gpuLock.unlock()
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             PerformanceStats.gpuTime(busy)
             #endif
             if let pace { PaceLog.set(pace) { $0.gpuEnd=c.gpuEndTime } }
@@ -943,7 +943,7 @@ final class DiscRenderer:NSObject,MTKViewDelegate {
         }
         #endif
         encoder.endEncoding()
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         PerformanceStats.countWhenShown(drawable)
         #endif
         if presentAt>0 { cmd.present(drawable,atTime:presentAt) } else { cmd.present(drawable) }
@@ -963,7 +963,7 @@ struct GamePictureShape:ViewModifier {
                 while !Task.isCancelled {
                     let now=hp2_widescreen()==1
                     if now != wide { wide=now; NSLog("[widescreen] picture %@",now ? "16:9" : "4:3") }
-                    #if os(iOS)
+                    #if os(iOS) || os(tvOS)
                     let setting=hp2_widescreen_setting()
                     if setting>=0,(setting==1) != UserDefaults.standard.bool(forKey:"ps2Widescreen") {
                         UserDefaults.standard.set(setting==1,forKey:"ps2Widescreen")
@@ -980,7 +980,7 @@ struct DiscScreen:PlatformView {
     final class Coordinator:NSObject {
         var renderer:DiscRenderer?
         weak var view:MTKView?
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         var link:CADisplayLink?
         private var pal:Bool?, r60=false
         @objc func tick(_ link:CADisplayLink) {
@@ -1004,7 +1004,7 @@ struct DiscScreen:PlatformView {
         view.framebufferOnly=true
         do { let r=try DiscRenderer(view);ctx.coordinator.renderer=r;view.delegate=r }
         catch { DispatchQueue.main.async { failure(error.localizedDescription) } }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if DiscRenderer.usesLink {
             view.isPaused=true; view.enableSetNeedsDisplay=false
             ctx.coordinator.view=view
@@ -1016,7 +1016,7 @@ struct DiscScreen:PlatformView {
         #endif
         return view
     }
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     func makeUIView(context:Context)->MTKView { create(context) }
     func updateUIView(_ view:MTKView,context:Context) {}
     static func dismantleUIView(_ view:MTKView,coordinator:Coordinator) { coordinator.link?.invalidate(); coordinator.link=nil }
@@ -1026,6 +1026,7 @@ struct DiscScreen:PlatformView {
     #endif
 }
 
+#if !os(tvOS)  // the Mac's on-screen keys; tvOS has no touch or pointer
 struct PadKey:View {
     let label:String
     let changed:(Bool)->Void
@@ -1040,4 +1041,5 @@ struct PadKey:View {
             .onDisappear { if down { changed(false) } }
     }
 }
+#endif
 #endif

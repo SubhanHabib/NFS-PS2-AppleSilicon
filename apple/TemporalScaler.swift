@@ -52,7 +52,7 @@ final class DiscSpatialScaler {
     }
 }
 #else
-// Apple does not ship MetalFX in the iOS Simulator SDK.
+// Apple does not ship MetalFX in the iOS or tvOS Simulator SDKs.
 final class DiscSpatialScaler {
     static let supported=false
     let colorUsage:MTLTextureUsage=[]

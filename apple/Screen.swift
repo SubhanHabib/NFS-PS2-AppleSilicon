@@ -33,7 +33,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         buffer.commit()
     }
 }
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 typealias PlatformView = UIViewRepresentable
 #else
 typealias PlatformView = NSViewRepresentable
@@ -55,7 +55,7 @@ struct Screen: PlatformView {
         } catch { DispatchQueue.main.async { present(error.localizedDescription) } }
         return view
     }
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     func makeUIView(context: Context) -> MTKView { create(context) }
     func updateUIView(_ view: MTKView,context: Context) {
         context.coordinator.renderer?.vertices = vertices

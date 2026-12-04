@@ -1,4 +1,4 @@
-#if os(iOS) && HP2_NATIVE
+#if (os(iOS) || os(tvOS)) && HP2_NATIVE
 import Foundation
 import Vision
 

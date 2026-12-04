@@ -116,6 +116,9 @@ final class Disc {
     private var directoryCache = [Int: [DiscEntry]]()
 
     init(_ source: URL) throws {
+        #if targetEnvironment(simulator)
+        let source = source.resolvingSymlinksInPath()  // simulator tests link the Mac's disc in rather than copy it
+        #endif
         let info = try source.resourceValues(forKeys: [.isDirectoryKey,.isRegularFileKey])
         if info.isDirectory == true {
             throw DiscError("Choose the original PS2 ISO. Extracted files alone do not retain sector addresses used for streaming.")

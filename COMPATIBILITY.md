@@ -41,7 +41,7 @@ The first strict run stopped at frame 112 in MCMAN at IOP PC `0x00036A3C`, instr
 
 The road-following test now reads minimap stripes on either side of the car. A controlled Mac replay gave the same starting state opposite full-stick inputs and produced distinct trajectories. Restoring the iPhone's actual frame-7,200 checkpoint on strict ARM64 replayed 91 guest frames with 3,089,377 IOP instructions, 2,265,601 vector calls and zero EE, IOP or VU misses. The remaining observed failure is in automated steering and recovery. Later guest-code coverage remains unmeasured.
 
-To reproduce the opening bend from cold boot, run the following from the checkout with the private directory and personal ISO set as in the README. Inspect the car and track in `strict-02700.ppm`. The second command replays the short segment from the private iPhone checkpoint supplied in this workspace.
+To reproduce the opening bend from cold boot, run the following from the checkout with the private directory and personal ISO set as in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Inspect the car and track in `strict-02700.ppm`. The second command replays the short segment from the private iPhone checkpoint supplied in this workspace.
 
 ```sh
 mkdir -p "$PRIVATE/retail/finish-check"

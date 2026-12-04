@@ -2,11 +2,11 @@ import AVFAudio
 import Foundation
 import GameController
 import SwiftUI
-import RecompLauncherUI
-import RecompSaves
-import RecompSavesUI
+import PortKitLauncher
+import PortKitSaves
+import PortKitSavesUI
 #if (os(iOS) || os(tvOS)) && HP2_NATIVE
-import RecompGamepadUI
+import PortKitUI
 #endif
 import UniformTypeIdentifiers
 
@@ -105,8 +105,8 @@ final class Player: ObservableObject {
             let saveSlot = "ps2.\(disc.id)", syncing = !card.path.hasPrefix(FileManager.default.temporaryDirectory.path)
             if syncing {
                 stats = "Syncing saves…"
-                let synced = await RecompSaveSync.shared.prepareAsking(slot: saveSlot, directory: data.1)
-                NSLog("RecompSaves %@: %@", saveSlot, synced.message)
+                let synced = await PortKitSaveSync.shared.prepareAsking(slot: saveSlot, directory: data.1)
+                NSLog("PortKitSaves %@: %@", saveSlot, synced.message)
             }
             let compact = disc.compressed == true ? try Disc(iso) : nil
             buttons=0; axis=128; retailRunning=true; current=disc; message=""; stats="Booting from disc…"
@@ -142,10 +142,10 @@ final class Player: ObservableObject {
                     thread.start()
                 }
             }
-            if syncing { RecompSaveSync.shared.watch(slot: saveSlot, directory: data.1) }
+            if syncing { PortKitSaveSync.shared.watch(slot: saveSlot, directory: data.1) }
             Task {
                 let reason=await reasonTask.value
-                if syncing { RecompSaveSync.shared.stopWatching(slot: saveSlot, directory: data.1) }
+                if syncing { PortKitSaveSync.shared.stopWatching(slot: saveSlot, directory: data.1) }
                 retailRunning=false
                 RetailOutput.shared.close()
                 if current?.id==disc.id { message=reason; stats="Session ended" }

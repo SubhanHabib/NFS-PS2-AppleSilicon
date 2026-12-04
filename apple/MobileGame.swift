@@ -1,9 +1,9 @@
 #if (os(iOS) || os(tvOS)) && HP2_NATIVE
 import GameController
 import SwiftUI
-import RecompLauncherUI
-import RecompGamepadUI
-import RecompGamepadCore
+import PortKitLauncher
+import PortKitUI
+import PortKitCore
 import UIKit
 
 #if os(iOS)
@@ -24,7 +24,7 @@ final class GameOrientation: NSObject, UIApplicationDelegate {
 }
 #endif
 
-// The picture settings, declared once for RecompGamepad's shared settings list. The launcher
+// The picture settings, declared once for PortKit's shared settings list. The launcher
 // shows them before a game and the game menu during one; both change the same saved values,
 // which the game reads as before (@AppStorage, RetailOutput).
 enum PS2Settings {

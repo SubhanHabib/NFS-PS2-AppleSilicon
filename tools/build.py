@@ -138,9 +138,9 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
         keys = ROOT/'pcsx2gs/pipelines'/{'macOS':'mac','iOS':'ios'}.get(platform, 'tvos')/'pcsx2gs-pipelines.txt'
         if shaders and shaders.exists() and keys.exists(): resources.append(source(keys,buildPhase='resources'))
         dependencies = [dict(framework=str(framework), embed=False)] if hp2 else []
-        dependencies.append(dict(package='RecompGamepad', product='RecompLauncherUI'))
-        dependencies.append(dict(package='RecompSaves', product='RecompSaves'))  # cross-device saves
-        dependencies.append(dict(package='RecompSaves', product='RecompSavesUI'))  # the launcher's "Sync saves" row
+        dependencies.append(dict(package='PortKit', product='PortKitLauncher'))
+        dependencies.append(dict(package='PortKit', product='PortKitSaves'))  # cross-device saves
+        dependencies.append(dict(package='PortKit', product='PortKitSavesUI'))  # the launcher's "Sync saves" row
         if platform == 'macOS':
             icns = project/'TwinRings.icns'
             make_icon(icns,icon)
@@ -149,7 +149,7 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
         else:
             if platform == 'iOS': resources.append(source(assets))  # tvOS needs a layered icon set; none yet
             if hp2:
-                dependencies.extend(dict(package='RecompGamepad', product=p) for p in ['RecompGamepadUI','RecompGamepadCore'])
+                dependencies.extend(dict(package='PortKit', product=p) for p in ['PortKitUI','PortKitCore'])
         targets[name] = dict(type='application',platform=platform,sources=common+resources,
                              dependencies=dependencies,
                              info=dict(path=f'{name}.plist',properties=info),settings=dict(base=dict(settings,
@@ -162,8 +162,7 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
     schemes['Mobile']['test'] = dict(targets=['PickerTests'])
     config = dict(name='NFSPS2',options=dict(deploymentTarget=dict(iOS='16.0',macOS='13.0',tvOS='27.1'),createIntermediateGroups=False),
                   targets=targets,schemes=schemes)
-    config['packages'] = {'RecompGamepad': {'path': str(ROOT.parent/'RecompGamepad')},
-                          'RecompSaves': {'path': str(ROOT.parent/'RecompSaves')}}
+    config['packages'] = {'PortKit': {'path': str(ROOT.parent/'PortKit')}}
     path = project/'project.json'
     path.write_text(json.dumps(config,indent=2))
     run('xcodegen','generate','--spec',path,'--project',project)

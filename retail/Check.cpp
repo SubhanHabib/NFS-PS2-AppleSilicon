@@ -46,6 +46,9 @@ static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
     if(getenv("NFS_CHECK_WORLD_RACING") && f>=1100 && f<1109) mask=0x40;
     // NFS_CHECK_COP=1: Down on the Hot Pursuit menu picks You're The Cop instead of Quick Race.
     if(getenv("NFS_CHECK_COP") && f>=1400 && f<1409) mask=0x40;
+    // NFS_CHECK_HP_DOWN=n: n Downs on the Hot Pursuit menu (2 Challenge, 3 Ultimate Racer).
+    static const int hpDown=getenv("NFS_CHECK_HP_DOWN")?atoi(getenv("NFS_CHECK_HP_DOWN")):0;
+    if(f>=1400 && f<1400+20*uint64_t(hpDown) && (f-1400)%20<9) mask=0x40;
     uint8_t stick=128;
     if (f>=2200) mask=0x4000;
     if (f>=2450 && f<2480) stick=74;
@@ -55,6 +58,10 @@ static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
         static DriveState driver{};
         drive_road(&driver,p,w,h,f);
         mask=driver.buttons;stick=driver.stick;
+        // NFS_CHECK_PURSUIT=1: the Hot Pursuit Quick Race (the racer side, with police) with the throttle held between the road test's
+        // recovery moves, so the car is fast enough for the police to chase it.
+        static const bool pursuit=getenv("NFS_CHECK_PURSUIT")!=nullptr;
+        if (pursuit && driver.maneuver<=0 && driver.uturn<=0) mask=0x4000;
         if (!(f%300)) fprintf(stderr,"[test pad] frame %llu road %.1f %.1f heading %.1f stick %u\n",(unsigned long long)f,driver.dx,driver.dy,driver.heading,stick);
         // NFS_CHECK_COP: once the pursuit runs, Circle targets a speeder, L2 calls the helicopter and R2 a roadblock (the game's help page).
         if (getenv("NFS_CHECK_COP") && f>=3600) {

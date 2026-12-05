@@ -19,7 +19,7 @@ set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/queue_apple.cpp" APPEND PROPERT
 # Build 28: the safety net (Interp.cpp). dispatch() runs code that the build has no translation for in an interpreter with the semantics
 # of the translated code (PS2_INTERP=0 turns it off; PS2_INTERP=force runs the game's units in it, for the picture proof).
 set(dispatch_src "${rt}/src/dispatch.cpp")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${dispatch_src}" "${CMAKE_CURRENT_SOURCE_DIR}/Interp.h" "${CMAKE_CURRENT_SOURCE_DIR}/InterpHooks.inc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${dispatch_src}" "${CMAKE_CURRENT_SOURCE_DIR}/Interp.h" "${CMAKE_CURRENT_SOURCE_DIR}/InterpHooks.inc" "${CMAKE_CURRENT_SOURCE_DIR}/WindowData.inc")
 function(net_patch var from to)
     string(FIND "${${var}}" "${from}" at)
     if(at EQUAL -1)
@@ -36,7 +36,14 @@ net_patch(dispatch_text "    u->function(c, id, depth);\n}\n\nvoid call("
           "    if (interp::mode() == interp::Mode::Force) { const int r = interp::run_force(c, depth, interp::main_place()); ${net_again}\n    u->function(c, id, depth);\n}\n\nvoid call(")
 net_patch(dispatch_text "        record_miss(pc);\n        char reason[64];"
           "        if (interp::mode() != interp::Mode::Off) { const int r = interp::run_miss(c, depth); ${net_again}\n        record_miss(pc);\n        char reason[64];")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/dispatch_net.cpp.new" "#include \"${CMAKE_CURRENT_SOURCE_DIR}/Interp.h\"\n${dispatch_text}\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/InterpHooks.inc\"\n")
+# ps2::set_window_data (WindowData.inc): the window checks skip the data words of a code window (the Europe pool, Bridge.cpp).
+net_patch(dispatch_text "        if (ld32(base + m.checks[2 * k]) != m.checks[2 * k + 1]) return false;"
+          "        if (ld32(base + m.checks[2 * k]) != m.checks[2 * k + 1] && !window_data_skip(base, m.checks[2 * k])) return false;")
+net_patch(dispatch_text "    return ld32(i.base + i.module->checks[2 * c]) == i.module->checks[2 * c + 1] ? &i : nullptr;"
+          "    return ld32(i.base + i.module->checks[2 * c]) == i.module->checks[2 * c + 1] || window_data_skip(i.base, i.module->checks[2 * c]) ? &i : nullptr;")
+net_patch(dispatch_text "                if (ld32(i.base + group[2 + 2 * k]) != group[3 + 2 * k]) return 0;"
+          "                if (ld32(i.base + group[2 + 2 * k]) != group[3 + 2 * k] && !window_data_skip(i.base, group[2 + 2 * k])) return 0;")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/dispatch_net.cpp.new" "#include \"${CMAKE_CURRENT_SOURCE_DIR}/Interp.h\"\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/WindowData.inc\"\n${dispatch_text}\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/InterpHooks.inc\"\n")
 file(COPY_FILE "${CMAKE_CURRENT_BINARY_DIR}/dispatch_net.cpp.new" "${CMAKE_CURRENT_BINARY_DIR}/dispatch_net.cpp" ONLY_IF_DIFFERENT)
 list(TRANSFORM sources REPLACE "^${rt}/src/dispatch\\.cpp$" "${CMAKE_CURRENT_BINARY_DIR}/dispatch_net.cpp")
 file(GLOB ee CONFIGURE_DEPENDS "${PRIVATE}/ref-ee/*.cpp")

@@ -39,6 +39,7 @@ namespace ps2 { void cold_start(); Coverage coverage; }
 void register_generated_code();
 void register_generated_vu();
 namespace ps2::vu { void clear_programs(); }
+namespace ps2 { void set_window_data(uint32_t base,uint32_t size,uint32_t from,uint32_t to); }  // WindowData.inc
 namespace ps2::iop { extern bool (*selected_dispatch)(Cpu &,uint32_t); }
 struct NativeRevision {
     const char *serial;
@@ -387,6 +388,7 @@ int playSession(const uint8_t *elf,size_t size,const char *iso,const char *card,
 #endif
     static const ps2::ModuleInfo empty{};
     ps2::register_modules(&empty,0);
+    ps2::set_window_data(0,0,0,0);  // no pool from the last game of this process
     ps2::vu::clear_programs();
     game->ee(); game->vu(); ps2::iop::selected_dispatch=game->iop;
     auto &options=ps2::g_options;

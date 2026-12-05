@@ -44,6 +44,8 @@ static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
     }
     unsigned mask = f>=300 && (f%300)<9 ? (f<309?8:0x4000):0;
     if(getenv("NFS_CHECK_WORLD_RACING") && f>=1100 && f<1109) mask=0x40;
+    // NFS_CHECK_COP=1: Down on the Hot Pursuit menu picks You're The Cop instead of Quick Race.
+    if(getenv("NFS_CHECK_COP") && f>=1400 && f<1409) mask=0x40;
     uint8_t stick=128;
     if (f>=2200) mask=0x4000;
     if (f>=2450 && f<2480) stick=74;
@@ -54,6 +56,11 @@ static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
         drive_road(&driver,p,w,h,f);
         mask=driver.buttons;stick=driver.stick;
         if (!(f%300)) fprintf(stderr,"[test pad] frame %llu road %.1f %.1f heading %.1f stick %u\n",(unsigned long long)f,driver.dx,driver.dy,driver.heading,stick);
+        // NFS_CHECK_COP: once the pursuit runs, Circle targets a speeder, L2 calls the helicopter and R2 a roadblock (the game's help page).
+        if (getenv("NFS_CHECK_COP") && f>=3600) {
+            const uint64_t t=(f-3600)%600;
+            if (t<9) mask|=0x2000; else if (t>=60 && t<69) mask|=0x100; else if (t>=120 && t<129) mask|=0x200;
+        }
     }
     if(!sequence.empty()) {
         mask=0; stick=128;

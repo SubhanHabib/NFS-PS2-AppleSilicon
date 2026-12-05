@@ -56,12 +56,34 @@ static void video(const uint32_t *p,uint32_t w,uint32_t h,uint64_t f) {
     if (f>=2550 && f<2585) mask=0x8000;
     if (sequence.empty() && f>=2600) {
         static DriveState driver{};
-        drive_road(&driver,p,w,h,f);
-        mask=driver.buttons;stick=driver.stick;
         // NFS_CHECK_PURSUIT=1: the Hot Pursuit Quick Race (the racer side, with police) with the throttle held between the road test's
         // recovery moves, so the car is fast enough for the police to chase it.
         static const bool pursuit=getenv("NFS_CHECK_PURSUIT")!=nullptr;
-        if (pursuit && driver.maneuver<=0 && driver.uturn<=0) mask=0x4000;
+        // Events with loading and briefing screens after frame 2,600 (Ultimate Racer) have no minimap yet. Without the player's
+        // orange arrow the road test's still-map check would start a reverse move, so it is reset and Cross pages through the
+        // screens instead. For 300 frames after the arrow shows (the countdown) no recovery move starts.
+        static int noArrow=0,sinceArrow=0;
+        bool briefing=false;
+        if (pursuit) {
+            int orange=0;
+            for(int y=-6;y<=6;y++) for(int x=-6;x<=6;x++) orange+=drive_orange(p[int((231.5f+y)*h/444.f)*w+int((73.5f+x)*w/512.f)]);
+            noArrow=orange<3?noArrow+1:0;
+            if (noArrow>=30) { driver=DriveState{};sinceArrow=0;briefing=true; } else if (sinceArrow<300) { sinceArrow++;driver.still=driver.slowFrames=driver.maneuver=0; }
+        }
+        drive_road(&driver,p,w,h,f);
+        // A forward U-turn against a wall repeats while the wrong-way sign stays. From the second U-turn without 300 clear
+        // frames between them, back up and turn (a three-point turn) instead, alternating the side each time.
+        static int uturns=0,lastUturn=0,clear=0;
+        if (pursuit && !briefing) {
+            if (driver.uturn>lastUturn) uturns++;
+            clear=driver.wrongWay?0:clear+1;
+            if (clear>300) uturns=0;
+            if (uturns>=2 && driver.uturn>0) { driver.uturn=0;driver.maneuver=260;driver.turn=uturns%2?-1:1; }
+            lastUturn=driver.uturn;
+        }
+        mask=driver.buttons;stick=driver.stick;
+        if (briefing) { mask=f%40<9?0x4000:0;stick=128; }
+        else if (pursuit && driver.maneuver<=0 && driver.uturn<=0) mask=0x4000;
         if (!(f%300)) fprintf(stderr,"[test pad] frame %llu road %.1f %.1f heading %.1f stick %u\n",(unsigned long long)f,driver.dx,driver.dy,driver.heading,stick);
         // NFS_CHECK_COP: once the pursuit runs, Circle targets a speeder, L2 calls the helicopter and R2 a roadblock (the game's help page).
         if (getenv("NFS_CHECK_COP") && f>=3600) {

@@ -57,6 +57,19 @@ final class Player: ObservableObject {
     func refresh() async {
         do { installed = try await library.installed() } catch { message = error.localizedDescription }
     }
+    /// Every disc folder on this device for the launcher's Storage rows, including discs this build
+    /// cannot play, so an older import never hides its space. Memory cards (MemoryCards/) are not touched.
+    var storedGames: [StoredGame] {
+        let fm = FileManager.default, discs = library.root.appendingPathComponent("Discs")
+        let folders = (try? fm.contentsOfDirectory(at: discs, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        return folders.map { folder in
+            let receipt = (try? Data(contentsOf: folder.appendingPathComponent("receipt.json")))
+                .flatMap { try? JSONDecoder().decode(Install.self, from: $0) }
+            let playable = installed.contains { $0.imageSHA256 == folder.lastPathComponent }
+            return StoredGame(id: folder.lastPathComponent, title: receipt?.title ?? "Unknown disc",
+                              folders: [folder], playable: playable, savesKept: true)
+        }
+    }
     func pick(_ result: Result<URL,Error>) {
         guard !busy else { return }
         guard case let .success(url) = result else {
@@ -249,6 +262,7 @@ struct LibraryView: View {
     @AppStorage("ps2SixtyHz") private var sixty = false
     @State private var picking = false
     @State private var pickingFolder = false
+    @ObservedObject private var storage = GameStorage.shared
     #if (os(iOS) || os(tvOS)) && HP2_NATIVE
     @ObservedObject private var settingsMenu = SettingsMenu.shared
     #endif
@@ -339,6 +353,8 @@ struct LibraryView: View {
                                      icon: "speedometer", group: "System") { sixty.toggle() })
         }
         #endif
+        // Each disc's size and a Delete button (asks first; memory cards stay).
+        rows += storage.rows(for: player.storedGames, freeSpaceAt: player.library.root) { _ in Task { await player.refresh() } }
         return rows
     }
 

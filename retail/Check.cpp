@@ -129,6 +129,11 @@ int main(int argc,char **argv) {
     std::vector<uint8_t> elf{std::istreambuf_iterator<char>(in),{}};
     char reason[256]{};
     frameLimit=strtoull(argv[4],nullptr,10);
+    // The app draws with PCSX2's renderer when the build has it (RetailPlayer.swift sets PS2_GS=pcsx2). hp2check keeps the
+    // painter unless PS2_GS is set, so say which one drew the captures.
+    if (const char *gs=getenv("PS2_GS"); gs && *gs) fprintf(stderr,"[hp2check] GS renderer: PS2_GS=%s\n",gs);
+    else fprintf(stderr,"[hp2check] GS renderer: painter (PS2_GS unset)%s\n",
+                 hp2_pcsx2_renderer() ? "; the app uses PS2_GS=pcsx2 with this build" : "");
     hp2_temporal_enable(getenv("NFS_CHECK_TEMPORAL")!=nullptr);
     if (getenv("NFS_CHECK_DEFER")) hp2_defer_display(1);
     const char *serial=getenv("NFS_CHECK_SERIAL");

@@ -88,9 +88,16 @@ void configure(int scale)
 		c.UpscaleMultiplier = static_cast<float>(scale), c.LinearPresent = GSPostBilinearMode::Off;
 	if (const char* e = std::getenv("PCSX2GS_DRAW_BUFFERING"))
 		c.UserHacks_DrawBuffering = e[0] == '1';
+	// Blending accuracy stays at PCSX2's default (1, Basic). GameIndex recommends 3 (High) for Hot Pursuit 2 ("improves road
+	// quality") and Underground ("improves reflection quality"), but PCSX2's GameDB only warns about it and changes nothing.
+	// PCSX2GS_BLEND=0…5 sets it for a device A/B test. A level above 1 needs pipeline keys that are not in the shipped list,
+	// so they compile on first use.
+	if (const char* e = std::getenv("PCSX2GS_BLEND"); e && *e)
+		c.AccurateBlendingUnit = static_cast<AccBlendLevel>(std::clamp(std::atoi(e), 0, static_cast<int>(AccBlendLevel::Maximum)));
 	c.MaskUpscalingHacks();  // PCSX2 drops the upscaling fixes at 1x
 	GSConfig = c;
-	std::fprintf(stderr, "[pcsx2gs] scale %dx, game fixes %s (serial %s)\n", scale, found, g_serial.empty() ? "unset" : g_serial.c_str());
+	std::fprintf(stderr, "[pcsx2gs] scale %dx, game fixes %s (serial %s), blend %d\n", scale, found,
+		g_serial.empty() ? "unset" : g_serial.c_str(), static_cast<int>(c.AccurateBlendingUnit));
 }
 
 // ---- device and renderer --------------------------------------------------------------------------------------

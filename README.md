@@ -20,6 +20,7 @@ One app for several Need for Speed games from the PS2. Each game's code is recom
 
 - **Works now:** Hot Pursuit 2 (USA)
 - **Preview:** Underground, Underground 2 and Most Wanted (Europe). They start and race, but not everything has been checked (see [Status](#status))
+- **Not tried yet:** Carbon Collector's Edition (USA), ProStreet and Undercover (Europe)
 - **Game files are not included.** You choose your own copy of each game in the app. The app copies what it needs from it
 
 ## Install
@@ -78,16 +79,27 @@ Your own file isn't changed. After this the app doesn't need it, so you can dele
 
 ## Status
 
-| Game | Status |
-| --- | --- |
-| Hot Pursuit 2 (USA) | Playable: menus, Quick Race in Hot Pursuit and World Racing |
-| Underground (Europe) | Preview: races and saves work. Finishing a race not checked yet |
-| Underground 2 (Europe) | Preview: Quick Race and free roam work. Career events not checked yet |
-| Most Wanted (Europe) | Preview: Quick Race, saves and a police chase work. Finishing a race or escaping not checked yet |
+Checked on 23 December 2026. Every PS2 Need for Speed game, oldest first. "Our disc" is the copy the port is made from. Other regions need their own build.
+
+| Year | Game | Our disc | Status |
+| --- | --- | --- | --- |
+| 2002 | Hot Pursuit 2 | USA, `SLUS_203.62` | Playable: menus, Quick Race in Hot Pursuit and World Racing, police chase with bust. 3 minutes of racing at full speed on iPad Pro M4 (22 Dec 2026) |
+| 2003 | Underground | Europe, `SLES_519.67` | Preview: races and saves work. Reached a race again for the new four-game app (23 Dec 2026). Finishing a race not checked yet |
+| 2004 | Underground 2 | Europe, `SLES_527.25` | Preview: Quick Race and free roam work. Reached a race again for the new four-game app (23 Dec 2026). Career events not checked yet |
+| 2005 | Most Wanted | Europe, `SLES_535.59` | Preview: Quick Race, saves and a police chase work. Reached a race again for the new four-game app (23 Dec 2026). Finishing a race or escaping not checked yet |
+| 2006 | Carbon (Collector's Edition) | USA, `SLUS_214.94` | Not tried yet. Disc added 23 Dec 2026, first runs started |
+| 2007 | ProStreet | Europe, `SLES_550.05` | Not tried yet. Disc added 23 Dec 2026, first runs started |
+| 2008 | Undercover | Europe, `SLES_553.53` | Not tried yet. Disc added 23 Dec 2026, first runs started |
+
+- **Europe discs:** Underground, Underground 2, Most Wanted, ProStreet, Undercover
+- **USA discs:** Hot Pursuit 2, Carbon (Collector's Edition)
+- **Not tried yet:** Carbon, ProStreet, Undercover
+- **Missing discs:** none
 
 Known issues:
 
 - Hot Pursuit 2 (Europe) and the Japanese releases don't work yet. They need their own build
+- Hot Pursuit 2: small yellow sparkles on one stone wall, still to check
 - The device gets slower when it's hot
 
 ## Performance

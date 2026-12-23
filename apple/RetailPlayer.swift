@@ -6,7 +6,7 @@ import MetalKit
 import QuartzCore
 import SwiftUI
 #if os(iOS) || os(tvOS)
-import PortKitUI   // performance stats overlay (iPhone and iPad)
+import PSTouchUI   // performance stats overlay (iPhone and iPad)
 #endif
 
 // Only one Emotion Engine session runs in the process. The render and sound

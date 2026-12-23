@@ -20,7 +20,8 @@ One app for several Need for Speed games from the PS2. Each game's code is recom
 
 - **Works now:** Hot Pursuit 2 (USA)
 - **Preview:** Underground, Underground 2 and Most Wanted (Europe). They start and race, but not everything has been checked (see [Status](#status))
-- **Not tried yet:** Carbon Collector's Edition (USA), ProStreet and Undercover (Europe)
+- **Starting:** Carbon Collector's Edition (USA) reaches its menus on the Mac
+- **Not tried yet:** ProStreet and Undercover (Europe)
 - **Game files are not included.** You choose your own copy of each game in the app. The app copies what it needs from it
 
 ## Install
@@ -79,22 +80,68 @@ Your own file isn't changed. After this the app doesn't need it, so you can dele
 
 ## Status
 
-Checked on 23 December 2026. Every PS2 Need for Speed game, oldest first. "Our disc" is the copy the port is made from. Other regions need their own build.
+Checked on 23 December 2026. Every PS2 Need for Speed game, oldest first, with each region it came out in. Disc codes are as printed on the case, from Redump's disc list (libretro database copy, November 2026). "(ours)" marks the disc the port is built from. Each disc code needs its own build, so every other code is not tested yet.
 
-| Year | Game | Our disc | Status |
-| --- | --- | --- | --- |
-| 2002 | Hot Pursuit 2 | USA, `SLUS_203.62` | Playable: menus, Quick Race in Hot Pursuit and World Racing, police chase with bust. 3 minutes of racing at full speed on iPad Pro M4 (22 Dec 2026) |
-| 2003 | Underground | Europe, `SLES_519.67` | Preview: races and saves work. Reached a race again for the new four-game app (23 Dec 2026). Finishing a race not checked yet |
-| 2004 | Underground 2 | Europe, `SLES_527.25` | Preview: Quick Race and free roam work. Reached a race again for the new four-game app (23 Dec 2026). Career events not checked yet |
-| 2005 | Most Wanted | Europe, `SLES_535.59` | Preview: Quick Race, saves and a police chase work. Reached a race again for the new four-game app (23 Dec 2026). Finishing a race or escaping not checked yet |
-| 2006 | Carbon (Collector's Edition) | USA, `SLUS_214.94` | Not tried yet. Disc added 23 Dec 2026, first runs started |
-| 2007 | ProStreet | Europe, `SLES_550.05` | Not tried yet. Disc added 23 Dec 2026, first runs started |
-| 2008 | Undercover | Europe, `SLES_553.53` | Not tried yet. Disc added 23 Dec 2026, first runs started |
+| Year | Game | Region | Disc code | Status |
+| --- | --- | --- | --- | --- |
+| 2002 | Hot Pursuit 2 | USA | `SLUS-20362` (ours) | Playable |
+|  |  | Europe and Australia | `SLES-50731` | Not tested (no disc) |
+|  |  | Asia | `SLPM-65181` | Not tested (no disc) |
+|  |  | Korea | `SLPM-67527` | Not tested (no disc) |
+| 2003 | Underground | Europe and Australia | `SLES-51967` (ours) | Preview: races |
+|  |  | USA and Canada | `SLUS-20811` | Not tested (no disc) |
+|  |  | Japan | `SLPM-65471` | Not tested (no disc) |
+|  |  | Asia | `SLAJ-25024` | Not tested (no disc) |
+|  |  | Korea | `SLKA-25136`, `SLKA-25192` | Not tested (no disc) |
+|  |  | Japan, Underground J | `SLPM-65614` | Not tested (no disc) |
+| 2004 | Underground 2 | Europe and Australia | `SLES-52725` (ours) | Preview: races |
+|  |  | USA and Canada | `SLUS-21065` | Not tested (no disc) |
+|  |  | Japan | `SLPM-65766` | Not tested (no disc) |
+|  |  | Asia | `SLAJ-25054` | Not tested (no disc) |
+|  |  | Korea | `SLKA-25241` | Not tested (no disc) |
+|  |  | Japan, SHA_DO edition | `SLPM-66051`, `SLPM-66960` | Not tested (no disc) |
+| 2005 | Most Wanted | Europe | `SLES-53559` (ours) | Preview: races |
+|  |  | Europe | `SLES-53558` | Not tested (no disc) |
+|  |  | USA and Canada | `SLUS-21267` | Not tested (no disc) |
+|  |  | Europe and Australia | `SLES-53557` | Not tested (no disc) |
+|  |  | Japan | `SLPM-66232`, `SLPM-66562` | Not tested (no disc) |
+|  |  | Korea | `SLKA-25334` | Not tested (no disc) |
+|  |  | USA, Black Edition | `SLUS-21351` | Not tested (no disc) |
+|  |  | Europe and Australia, Black Edition | `SLES-53857` | Not tested (no disc) |
+| 2006 | Carbon | USA, Collector's Edition | `SLUS-21494` (ours) | Menus only, on Mac |
+|  |  | USA and Canada | `SLUS-21493` | Not tested (no disc) |
+|  |  | Europe | `SLES-54322`, `SLES-54323`, `SLES-54493` | Not tested (no disc) |
+|  |  | Europe and Australia | `SLES-54321` | Not tested (no disc) |
+|  |  | Russia | `SLES-54324` | Not tested (no disc) |
+|  |  | Japan | `SLPM-55061`, `SLPM-66617`, `SLPM-66869` | Not tested (no disc) |
+|  |  | Europe and Australia, Collector's Edition | `SLES-54492` | Not tested (no disc) |
+|  |  | France, Collector's Edition | `SLES-54402` | Not tested (no disc) |
+|  |  | Asia, Collector's Edition | `SLAJ-25091` | Not tested (no disc) |
+|  |  | Korea, Collector's Edition | `SLKA-25185` | Not tested (no disc) |
+| 2007 | ProStreet | Europe | `SLES-55005` (ours) | Not tried yet |
+|  |  | Europe | `SLES-55003`, `SLES-55004` | Not tested (no disc) |
+|  |  | USA and Canada | `SLUS-21658` | Not tested (no disc) |
+|  |  | Europe and Australia | `SLES-55002` | Not tested (no disc) |
+|  |  | Russia | `SLES-55006` | Not tested (no disc) |
+|  |  | Japan | `SLPM-55151`, `SLPM-66932` | Not tested (no disc) |
+|  |  | Korea | `SLKA-25411` | Not tested (no disc) |
+| 2008 | Undercover | Europe | `SLES-55353` (ours) | Not tried yet |
+|  |  | Europe | `SLES-55350`, `SLES-55351` | Not tested (no disc) |
+|  |  | USA and Canada | `SLUS-21801` | Not tested (no disc) |
+|  |  | Europe and Australia | `SLES-55349` | Not tested (no disc) |
+|  |  | Scandinavia | `SLES-55352` | Not tested (no disc) |
+|  |  | Japan | `SLPM-55127` | Not tested (no disc) |
+|  |  | Korea | `SLKA-25446` | Not tested (no disc) |
 
-- **Europe discs:** Underground, Underground 2, Most Wanted, ProStreet, Undercover
-- **USA discs:** Hot Pursuit 2, Carbon (Collector's Edition)
-- **Not tried yet:** Carbon, ProStreet, Undercover
-- **Missing discs:** none
+Our discs:
+
+- **Hot Pursuit 2** (`SLUS-20362`): playable. Menus, Quick Race in Hot Pursuit and World Racing, police chase with bust. 3 minutes of racing at full speed on iPad Pro M4 (22 Dec 2026)
+- **Underground** (`SLES-51967`): preview. Races and saves work. Reached a race again for the new four-game app (23 Dec 2026). Finishing a race not checked yet
+- **Underground 2** (`SLES-52725`): preview. Quick Race and free roam work. Reached a race again for the new four-game app (23 Dec 2026). Career events not checked yet
+- **Most Wanted** (`SLES-53559`): preview. Quick Race, saves and a police chase work. Reached a race again for the new four-game app (23 Dec 2026). Finishing a race or escaping not checked yet
+- **Carbon, Collector's Edition** (`SLUS-21494`): boots and reaches its menus in a Mac test (23 Dec 2026). No race yet
+- **ProStreet** (`SLES-55005`) and **Undercover** (`SLES-55353`): not tried yet. Discs added 23 Dec 2026, first runs come after Carbon
+- **Missing discs:** none. Every game has one disc
 
 Known issues:
 

@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import zipfile
 from prepare import ROOT, external, run
-from pal_revisions import catalog as pal_catalog
+from pal_revisions import LINKED, catalog as pal_catalog
 
 BUILD_NUMBER = '39'
 
@@ -223,4 +223,4 @@ if __name__=='__main__':
     args=p.parse_args()
     if args.baseline and (args.hp2 or args.pal): p.error('--hp2 and --baseline select different packages')
     for sdk in (['iphoneos','iphonesimulator','macosx'] if args.sdk=='all' else [args.sdk]):
-        build(args.private_directory,sdk,args.baseline,args.hp2 or args.pal,('ug','ug2','mw') if args.pal else ())
+        build(args.private_directory,sdk,args.baseline,args.hp2 or args.pal,LINKED if args.pal else ())

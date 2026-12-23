@@ -36,6 +36,15 @@ VU1FAST_TABLE(ug2)
 #ifdef NFS_MODULE_mw
 VU1FAST_TABLE(mw)
 #endif
+#ifdef NFS_MODULE_carbon
+VU1FAST_TABLE(carbon)
+#endif
+#ifdef NFS_MODULE_prostreet
+VU1FAST_TABLE(prostreet)
+#endif
+#ifdef NFS_MODULE_undercover
+VU1FAST_TABLE(undercover)
+#endif
 #endif
 
 namespace ps2::vu {
@@ -170,6 +179,15 @@ void load_fast_tables() {
 #endif
 #ifdef NFS_MODULE_mw
     mw_register_vu_fast();
+#endif
+#ifdef NFS_MODULE_carbon
+    carbon_register_vu_fast();
+#endif
+#ifdef NFS_MODULE_prostreet
+    prostreet_register_vu_fast();
+#endif
+#ifdef NFS_MODULE_undercover
+    undercover_register_vu_fast();
 #endif
 #endif
 }

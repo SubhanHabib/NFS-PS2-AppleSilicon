@@ -59,6 +59,15 @@ DECLARE_MODULE(ug2)
 #ifdef NFS_MODULE_mw
 DECLARE_MODULE(mw)
 #endif
+#ifdef NFS_MODULE_carbon
+DECLARE_MODULE(carbon)
+#endif
+#ifdef NFS_MODULE_prostreet
+DECLARE_MODULE(prostreet)
+#endif
+#ifdef NFS_MODULE_undercover
+DECLARE_MODULE(undercover)
+#endif
 static const NativeRevision revisions[] = {
     {NFS_BOOT_SERIAL, NFS_PAL, register_generated_code, register_generated_vu, ps2::iop::hp2_iop_dispatch},
 #ifdef NFS_MODULE_ug
@@ -69,6 +78,15 @@ static const NativeRevision revisions[] = {
 #endif
 #ifdef NFS_MODULE_mw
     {"SLES_535.59",true,mw_register_ee,mw_register_vu,ps2::iop::mw::hp2_iop_dispatch},
+#endif
+#ifdef NFS_MODULE_carbon
+    {"SLUS_214.94",false,carbon_register_ee,carbon_register_vu,ps2::iop::carbon::hp2_iop_dispatch},  // USA disc, 60 Hz
+#endif
+#ifdef NFS_MODULE_prostreet
+    {"SLES_550.05",true,prostreet_register_ee,prostreet_register_vu,ps2::iop::prostreet::hp2_iop_dispatch},
+#endif
+#ifdef NFS_MODULE_undercover
+    {"SLES_553.53",true,undercover_register_ee,undercover_register_vu,ps2::iop::undercover::hp2_iop_dispatch},
 #endif
 };
 namespace ps2::ee::live {

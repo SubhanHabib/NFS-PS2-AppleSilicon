@@ -7,6 +7,7 @@ from prepare import ROOT, external, run
 from lift_trace import generate
 from metal_gs import fetch
 from eefast import eefast_args
+from pal_revisions import LINKED
 
 
 def prepare(work):
@@ -57,4 +58,4 @@ if __name__=='__main__':
     parser.add_argument('--pal',action='store_true',help='Link all three prepared PAL modules with the HP2 runtime')
     args=parser.parse_args()
     if args.sdk=='prepare': prepare(args.work)
-    else: build(args.work,args.sdk,args.j,['ug','ug2','mw'] if args.pal else None,args.metal_gs)
+    else: build(args.work,args.sdk,args.j,list(LINKED) if args.pal else None,args.metal_gs)

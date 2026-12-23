@@ -1,7 +1,7 @@
 # Each game contributes generated code to one console runtime. Nothing here
 # reads a disc image or runs the offline compilers during a player launch.
 foreach(tag IN LISTS NFS_PAL_MODULES)
-    if(NOT tag MATCHES "^(ug|ug2|mw)$")
+    if(NOT tag MATCHES "^(ug|ug2|mw|carbon|prostreet|undercover)$")
         message(FATAL_ERROR "Unknown PAL module: ${tag}")
     endif()
     set(module "${PRIVATE}/pal/${tag}")

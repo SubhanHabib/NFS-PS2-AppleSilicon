@@ -1,4 +1,4 @@
-"""Owner-disc catalog identities for the three PAL retail revisions."""
+"""Owner-disc catalog identities for the retail revisions that are linked, or being prepared, as modules."""
 import json
 
 REVISIONS = {
@@ -11,10 +11,22 @@ REVISIONS = {
     '5949a98565d6ccde0f0fe3176e66bd9595e3710349417719cf761382c9b2582e': (
         'mostwanted-pal-v100', 'Most Wanted (Europe)', 'SLES_535.59',
         'd7080e21e51ef4275e7b1c8484abefe05ba04c5569e409655339346460e245c3'),
+    '7b6ad070e8b147ee3347b217493dae99d770e347fe245875034cc7b8e57860df': (
+        'carbon-ce-us-v100', "Carbon Collector's Edition (USA)", 'SLUS_214.94',
+        'c0612cdfda7c17c1c280b8348903374f118840eddd4e1aa7484e22fd0990dfd5'),
+    '1ffe16ad42233f374b69ab6de0c24bb4fc7e6048aa0303fcf95d92f175d82c09': (
+        'prostreet-pal-v100', 'ProStreet (Europe)', 'SLES_550.05',
+        'c537577b4a1d3c4403b0ec9cd8b8ec918bda5b73f6f5028a365e77c31b26cf62'),
+    '4780c0f4cf491c2ab0fb73d63996a2c38178e8067730a6284eb51a3dd2b3c805': (
+        'undercover-pal-v100', 'Undercover (Europe)', 'SLES_553.53',
+        '26c06c510935f370ec4548b84dc4631689d53a1b7881615a861fbcfb84cecf26'),
 }
 
 
-TAGS = dict(zip(REVISIONS, ('ug', 'ug2', 'mw')))
+TAGS = dict(zip(REVISIONS, ('ug', 'ug2', 'mw', 'carbon', 'prostreet', 'undercover')))
+# Modules that --pal links: only titles whose reference runs (record, learn, census, race-census) and
+# pal_native are done. Carbon, ProStreet and Undercover are listed for import only until then.
+LINKED = ('ug', 'ug2', 'mw')
 
 
 def catalog(work, modules=()):

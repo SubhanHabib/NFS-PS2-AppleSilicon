@@ -8,7 +8,8 @@ from prepare import external, run
 from pal_revisions import REVISIONS
 from capture_pal_entries import build_comparison
 
-SHORT = {'SLES_519.67':'ug', 'SLES_527.25':'ug2', 'SLES_535.59':'mw'}
+SHORT = {'SLES_519.67':'ug', 'SLES_527.25':'ug2', 'SLES_535.59':'mw',
+         'SLUS_214.94':'carbon', 'SLES_550.05':'prostreet', 'SLES_553.53':'undercover'}
 
 
 def paths(work, iso):

@@ -12,7 +12,7 @@ import zipfile
 from prepare import ROOT, external, run
 from pal_revisions import LINKED, catalog as pal_catalog
 
-BUILD_NUMBER = '39'
+BUILD_NUMBER = '40'
 
 
 def make_icon(path, original):

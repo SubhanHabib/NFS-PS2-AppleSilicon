@@ -318,10 +318,12 @@ struct LibraryView: View {
     }
 
     private var entries: [LauncherItem] {
+        let discs = player.library.root.appendingPathComponent("Discs")
         var rows = player.installed.map { disc in
-            disc.importOnly == true
+            (disc.importOnly == true
                 ? LauncherItem(disc.imageSHA256, disc.title, detail: "Disc imported · Native gameplay in development")
-                : LauncherItem(disc.imageSHA256, "Play " + disc.title, detail: disc.serial + (disc.preview == true ? " · Preview" : ""), playable: true) { player.play(disc) }
+                : LauncherItem(disc.imageSHA256, "Play " + disc.title, detail: disc.serial + (disc.preview == true ? " · Preview" : ""), playable: true) { player.play(disc) })
+                .picture(from: discs.appendingPathComponent(disc.imageSHA256))
         }
         #if !os(tvOS)  // tvOS has no document picker: discs come in another way (not built yet)
         rows.append(LauncherItem("image", "Choose disc image", icon: "opticaldiscdrive") { pickingFolder = false; picking = true })

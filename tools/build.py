@@ -59,7 +59,7 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
                 bootSHA256=inventory['bootSHA256'],required={p['path']:p['sha256'] for p in inventory['discPrograms']}))
         catalog.write_text(json.dumps(entries,indent=2))
     common = [source(ROOT/'apple',excludes=['Assets.xcassets']), source(ROOT/'core/Disc.swift'), source(ROOT/'core/Catalog.swift'),source(ROOT/'core/Folder.swift'),
-              source(ROOT/'Notices'),source(catalog,buildPhase='resources')]
+              source(ROOT/'Notices'),source(ROOT.parent/'PSTouch-iOS/THIRD_PARTY_NOTICES.md',buildPhase='resources'),source(catalog,buildPhase='resources')]
     if baseline:
         common += [source(project/'empty.cpp')]
     else:

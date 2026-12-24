@@ -18,7 +18,7 @@ final class PickerTests: XCTestCase {
             let local = app.descendants(matching:.any).matching(NSPredicate(format:"label IN %@",["On My iPhone","On My iPad"])).firstMatch
             if local.waitForExistence(timeout:6) { local.tap() }
             if !file.waitForExistence(timeout:5) {
-                let folder=app.cells.matching(NSPredicate(format:"identifier BEGINSWITH 'NFS PS2 Recomps, Container'")).firstMatch
+                let folder=app.cells.matching(NSPredicate(format:"identifier BEGINSWITH 'NFS PS2, Container'")).firstMatch
                 if folder.exists { folder.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.24)).tap() }
             }
         }

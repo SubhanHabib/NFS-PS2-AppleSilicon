@@ -123,7 +123,7 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
                     CFBundleVersion=BUILD_NUMBER,UTImportedTypeDeclarations=[
                         dict(UTTypeIdentifier='org.nfsrecomp.ps2.'+extension,UTTypeConformsTo=['public.data'],
                              UTTypeTagSpecification={'public.filename-extension':[extension]}) for extension in ('iso','cso')],
-                    CFBundleDisplayName='NFS PS2 Recomps', LSApplicationCategoryType='public.app-category.racing-games')
+                    CFBundleDisplayName='NFS PS2', LSApplicationCategoryType='public.app-category.racing-games')
         if platform == 'iOS':
             info.update(UILaunchScreen={},UIFileSharingEnabled=True,CADisableMinimumFrameDurationOnPhone=True,LSSupportsOpeningDocumentsInPlace=True,
                         UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait','UIInterfaceOrientationPortraitUpsideDown','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'])

@@ -54,7 +54,7 @@ actor Library {
     init() {
         catalogURL=nil
         let fm = FileManager.default
-        root = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("NFS PS2 Recomps")
+        root = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("NFS PS2 Recomps")  // old app name kept: players keep their games and saves
         cache = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("org.nfsrecomp.ps2")
     }
     private var discs: URL { root.appendingPathComponent("Discs") }

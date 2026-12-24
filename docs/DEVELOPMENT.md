@@ -1,10 +1,10 @@
-# NFS PS2 Recomps for Apple Silicon
+# NFS PS2 for Apple Silicon
 
 The private development player imports a personal disc through Files and launches a revision-specific ARM64 module. The source checkout contains the launcher, import pipeline, offline compiler integration, native IOP and VU dispatch, and a small redistributable PS2SDK diagnostic. The compatibility table records the tested milestones and the limits of each build.
 
 ## Player
 
-Sideload the unsigned device IPA with a sideloader that re-signs it. Open **NFS PS2 Recomps**, tap **Choose disc image** and select a PS2 ISO or lossless CISO v1 (.cso) image. CSO imports retain their compression and original sector addresses. Import makes a private read-only copy and can take several minutes from a cloud provider. An interrupted import can be retried. The library opens the installed copy on subsequent launches. Each revision has its own memory-card directory. The app also accepts extracted folders with the metadata described below.
+Sideload the unsigned device IPA with a sideloader that re-signs it. Open **NFS PS2**, tap **Choose disc image** and select a PS2 ISO or lossless CISO v1 (.cso) image. CSO imports retain their compression and original sector addresses. Import makes a private read-only copy and can take several minutes from a cloud provider. An interrupted import can be retried. The library opens the installed copy on subsequent launches. Each revision has its own memory-card directory. The app also accepts extracted folders with the metadata described below.
 
 On iPhone, rotate during a retail game to switch between the landscape overlay and a portrait layout with the game above the full controller. On a partially open iPhone Duo with a horizontal hinge, the controls sit below the fold. iPad uses the landscape overlay. In Hot Pursuit 2, **START** opens the title screen or pauses a race. **✕** confirms and accelerates, **□** brakes, **△** goes back, and **○** opens the game's help. Steer with the left floating stick or the D-pad. The four shoulder buttons sit along the top edge, and **MENU** opens the launcher menu to resume or return to the library. A connected extended controller hides the landscape overlay and supplies both sticks and the PlayStation buttons. The Mac player has onscreen controls for mouse input. A native-only dispatch miss ends the session and displays the guest address or vector-program hash.
 

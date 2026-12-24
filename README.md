@@ -1,4 +1,4 @@
-<h1 align="center">NFS PS2 Recomps for iPad and iPhone</h1>
+<h1 align="center">NFS PS2 for iPad and iPhone</h1>
 
 <p align="center">
   <strong>Need for Speed PS2 games on your iPad and iPhone, running natively.</strong><br>
@@ -29,7 +29,7 @@ One app for several Need for Speed games from the PS2. Each game's code is recom
 1. Download `NFS-PS2-Recomps.ipa` from the [Releases](https://github.com/username-promised-to-me-3000-years-ago/NFS-PS2-AppleSilicon/releases) page
 2. Install it with [SideStore](https://sidestore.io), [AltStore](https://altstore.io) or [Sideloadly](https://sideloadly.io)
    - With a free Apple ID you must refresh the app every 7 days. The tool does this for you
-3. Open **NFS PS2 Recomps** and [add your game](#add-your-game)
+3. Open **NFS PS2** and [add your game](#add-your-game)
 
 You need iPadOS or iOS 16 or newer. The app needs no special permissions, so a free Apple ID works.
 
@@ -176,5 +176,7 @@ The iPhone rows come from earlier builds: build 20 (24 November 2026) at 50 Hz, 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) and [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Legal
+
+Our code is under the MIT licence: see [LICENSE](LICENSE). The [pcsx2gs](pcsx2gs) folder holds code from PCSX2 and is under GPL 3 or later: see [pcsx2gs/LICENSE](pcsx2gs/LICENSE). The app uses that code by default, so a built app is covered by GPL 3 as a whole.
 
 This project has no connection to Electronic Arts or Sony. It contains no game data and no BIOS. You need your own copy of each game. Third-party licenses are in the [Notices](Notices) folder.

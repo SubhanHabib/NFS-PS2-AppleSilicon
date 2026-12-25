@@ -30,7 +30,7 @@ int hp2_pcsx2_renderer(void);
 int hp2_sixty_hz(const char *serial);
 // 1 when this disc (serial) has a known 60 Hz mode, whatever the setting (the menu shows the row only then).
 int hp2_sixty_hz_disc(const char *serial);
-// The game's own Widescreen option (Most Wanted, Underground 2). hp2_widescreen_disc: 1 when this disc has one.
+// The game's own Widescreen option (Most Wanted, Underground 2, Carbon, Undercover). hp2_widescreen_disc: 1 when this disc has one.
 // hp2_widescreen: the option in the running game, 1 on (show the picture at 16:9), 0 off, -1 not known.
 // hp2_set_widescreen: the app's setting, written into the game (-1 leaves the game alone). A change made in the game's
 // own menu becomes the setting: hp2_widescreen_setting returns it.

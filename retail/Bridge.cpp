@@ -252,7 +252,8 @@ int hp2_sixty_hz_disc(const char *serial) {
     const char *row=getenv("NFS_PS2_60HZ_ROW");
     return sixtyHzDisc(serial) && !(row && std::strcmp(row,"0")==0) ? 1 : 0;
 }
-// The game's own Widescreen option (Options, Video). Most Wanted and Underground 2 have one; Underground and Hot Pursuit 2 do not.
+// The game's own Widescreen option (Options, Video). Most Wanted, Underground 2, Carbon and Undercover have one; Underground, Hot
+// Pursuit 2 and ProStreet do not (ProStreet's options have no Video page on the PS2).
 // With it on, the game draws for a 16:9 screen into the same picture (anamorphic): a wider camera, its widescreen HUD and movies.
 // The app then shows the picture at 16:9 (hp2_widescreen). The app's "Widescreen" setting (hp2_set_widescreen) is written into
 // the game's option: at each field where they differ, so it also wins over the value the game loads from the memory card. A
@@ -263,6 +264,11 @@ int hp2_sixty_hz_disc(const char *serial) {
 //  label OPT_VIDEO_WIDESCREEN; read for the HUD 0x25f5cc, camera 0x20151c and movies 0x269c60).
 //  Underground 2: the word at 0x4f12dc (options 0x4f1290 +76; toggled at 0x200fb8, label at 0x20100c; read for the camera,
 //  HUD and drawing at 0x1b89f0, 0x1ccaa8, 0x1d1c2c, 0x1d5af0, 0x24eae4, 0x39d5d0).
+//  Carbon (SLUS_214.94): FEDatabase at 0x645f40, its user profiles at +0xd8, the option word at profile 0 +0x241f4 (set by the
+//  menu at 0x1b9960: profile +0x241d8 +0x1c).
+//  Undercover (SLES_553.53): FEDatabase at 0x683a10, its user profiles at +0xfc, the option word at profile 0 +0x2aa2c (set by
+//  the menu at 0x1be5b0: profile +0x2aa10 +0x1c).
+//  Both found by toggling the option in the reference runner (memory before, after, and after toggling back), then PS2_WATCH.
 namespace {
 constexpr uint64_t kWidePress=15;
 std::atomic<int> wideWanted{-1};  // the app's setting: -1 leaves the game alone (Mac, tests), 0 off, 1 on
@@ -272,6 +278,8 @@ int wideGame(const char *serial) {
     if (!serial) return 0;
     if (std::strcmp(serial,"SLES_535.59")==0) return 1;
     if (std::strcmp(serial,"SLES_527.25")==0) return 2;
+    if (std::strcmp(serial,"SLUS_214.94")==0) return 3;
+    if (std::strcmp(serial,"SLES_553.53")==0) return 4;
     return 0;
 }
 // A guest pointer to a word in main memory, or nullptr.
@@ -280,8 +288,17 @@ uint32_t *guestWord(uint32_t pointer) {
     if (!pointer || (a&3) || a<0x100000u || a+4>ps2::kRamSize) return nullptr;
     return reinterpret_cast<uint32_t *>(ps2::g_ram+a);
 }
+// The word at offset in user profile 0 of the FEDatabase at database, whose profile list is at +list (Carbon, Undercover).
+uint32_t *profileWord(uint32_t database,uint32_t list,uint32_t offset) {
+    const uint32_t *fe=guestWord(database);
+    const uint32_t *profiles=fe ? guestWord(*fe+list) : nullptr;
+    const uint32_t *profile=profiles ? guestWord(*profiles) : nullptr;
+    return profile ? guestWord(*profile+offset) : nullptr;
+}
 uint32_t *wideWord(int game) {
     if (game==2) return guestWord(0x4f12dcu);
+    if (game==3) return profileWord(0x645f40u,0xd8u,0x241f4u);
+    if (game==4) return profileWord(0x683a10u,0xfcu,0x2aa2cu);
     if (game!=1) return nullptr;
     const uint32_t *fe=guestWord(0x56f3ecu);
     const uint32_t *profile=fe ? guestWord(*fe+28) : nullptr;

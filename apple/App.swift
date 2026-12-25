@@ -428,7 +428,7 @@ struct NFSApp: App {
         // Only the default changes: a saved choice (the row was tapped) still wins over a registered default.
         #if os(iOS) || os(tvOS)
         let sixtyDefault = true
-        // Widescreen (the game's own option, Most Wanted and Underground 2): on by default on iPhone, whose screen is wider
+        // Widescreen (the game's own option, Most Wanted, Underground 2, Carbon, Undercover): on by default on iPhone, whose screen is wider
         // than 16:9; off on iPad, whose screen is near 4:3. A saved choice wins, as for 60 Hz.
         let wideDefault = UIDevice.current.userInterfaceIdiom == .phone
         #else

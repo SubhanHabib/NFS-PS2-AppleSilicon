@@ -66,7 +66,7 @@ enum PS2Settings {
         }
         settings.add(sixty)
 
-        // Widescreen: the game's own option (Options, Video), which only Most Wanted and Underground 2 have. On, the game draws
+        // Widescreen: the game's own option (Options, Video), which Most Wanted, Underground 2, Carbon and Undercover have. On, the game draws
         // for 16:9 and the picture shows at 16:9; off, 4:3. Changing it here or in the game's menu changes both.
         let wide = GameSetting(key: "ps2Widescreen", title: "Widescreen", values: [false, true],
                                labels: ["Off (4:3)", "On (16:9)"], defaultValue: UIDevice.current.userInterfaceIdiom == .phone)

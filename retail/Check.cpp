@@ -136,6 +136,8 @@ int main(int argc,char **argv) {
                  hp2_pcsx2_renderer() ? "; the app uses PS2_GS=pcsx2 with this build" : "");
     hp2_temporal_enable(getenv("NFS_CHECK_TEMPORAL")!=nullptr);
     if (getenv("NFS_CHECK_DEFER")) hp2_defer_display(1);
+    // NFS_CHECK_WIDESCREEN=0 or 1: the app's Widescreen setting, written into the game's own option (games that have one).
+    if (const char *wide=getenv("NFS_CHECK_WIDESCREEN")) hp2_set_widescreen(atoi(wide));
     const char *serial=getenv("NFS_CHECK_SERIAL");
     int code=serial ? hp2_play_reader(elf.data(),elf.size(),argv[2],argv[3],frameLimit,video,nullptr,reason,sizeof reason,0,nullptr,nullptr,serial)
                     : hp2_play(elf.data(),elf.size(),argv[2],argv[3],frameLimit,video,nullptr,reason,sizeof reason);

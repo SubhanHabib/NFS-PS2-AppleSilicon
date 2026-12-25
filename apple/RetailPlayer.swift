@@ -390,7 +390,7 @@ final class RetailOutput {
               UserDefaults.standard.bool(forKey: "ps2SixtyHz") ? 1 : 0)
         return activeSixty
     }
-    // "ps2Widescreen": the game's own Widescreen option (Most Wanted and Underground 2 have one). On by default on iPhone, off on
+    // "ps2Widescreen": the game's own Widescreen option (Most Wanted, Underground 2, Carbon and Undercover). On by default on iPhone, off on
     // iPad (App.swift). Written into the game at each start and when it changes; a change made in the game's own menu comes back
     // as the setting (Bridge.cpp). The Mac leaves the game's option alone. The picture follows the running game (GamePictureShape).
     static func widescreenDisc(_ serial: String) -> Bool { hp2_widescreen_disc(serial) != 0 }

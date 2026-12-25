@@ -26,6 +26,8 @@ namespace ps2 { void cold_start(); Coverage coverage; }
 #include <notify.h>
 #include <dlfcn.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
+#include "hw.hpp"  // g_vu0_code, g_vu1_code (keepMissedProgram)
 #include <unistd.h>
 #include <map>
 #include <vector>
@@ -377,6 +379,30 @@ int playSession(const uint8_t *elf,size_t size,const char *iso,const char *card,
                 uint64_t limit,HP2Video video,HP2Sound sound,char *detail,size_t capacity,
                 uint64_t imageBytes,void *ctx,HP2Read read,const char *serial);
 }
+// Maintainer test on a device: NFS_PS2_VU_MISS=1 keeps the VU microprogram that a "VU<n> native dispatch missed" stop
+// names, as Documents/vu-miss/vu<n>/<hash>_<address>.bin, the file hp2check's NFS_CHECK_VU_MISS writes on the Mac. A device
+// run can reach a program the Mac runs did not (Most Wanted's Quick Race picks a random track and car); put the file in the
+// disc's capture/vu<n>, lift the VU code again (vurecomp) and rebuild, as tools/pal_vu_fill.py does.
+static void keepMissedProgram(const std::string &reason) {
+    const char *on=getenv("NFS_PS2_VU_MISS"),*home=getenv("HOME");
+    unsigned unit,address;
+    unsigned long long hash;
+    if (!on || std::strcmp(on,"1")!=0 || !home ||
+        std::sscanf(reason.c_str(),"VU%u native dispatch missed 0x%x, hash %llx",&unit,&address,&hash)!=3 || unit>1) return;
+    std::string path=std::string(home)+"/Documents/vu-miss";
+    mkdir(path.c_str(),0755);
+    path+=unit ? "/vu1" : "/vu0";
+    mkdir(path.c_str(),0755);
+    char name[40];
+    snprintf(name,sizeof name,"/%016llX_%04X.bin",hash,address);
+    path+=name;
+    FILE *file=fopen(path.c_str(),"wb");
+    const bool kept=file && fwrite(unit ? ps2::g_vu1_code : ps2::g_vu0_code,1,unit ? sizeof ps2::g_vu1_code : sizeof ps2::g_vu0_code,file)
+                            ==(unit ? sizeof ps2::g_vu1_code : sizeof ps2::g_vu0_code);
+    if (file) fclose(file);
+    fprintf(stderr,"[vu-miss] %s %s\n",kept ? "kept" : "could not write",path.c_str());
+}
+
 int hp2_play_reader(const uint8_t *elf,size_t size,const char *iso,const char *card,
                     uint64_t limit,HP2Video video,HP2Sound sound,char *detail,size_t capacity,
                     uint64_t imageBytes,void *ctx,HP2Read read,const char *serial) {
@@ -520,6 +546,7 @@ int playSession(const uint8_t *elf,size_t size,const char *iso,const char *card,
     fprintf(stderr,"[native coverage] %llu IOP instructions, %llu vector calls, dispatch misses EE=%llu IOP=%llu VU=%llu\n",
         (unsigned long long)m.iopOps,(unsigned long long)m.vuCalls,(unsigned long long)m.eeMisses,
         (unsigned long long)m.iopMisses,(unsigned long long)m.vuMisses);
+    keepMissedProgram(ps2::halt_reason());
     snprintf(detail,capacity,"%s (guest frame %llu)",ps2::halt_reason().c_str(),
              (unsigned long long)(fieldBase.load(std::memory_order_relaxed)+ps2::frame_count()));
     options.on_vblank={}; ps2::set_audio_sink({});

@@ -55,7 +55,7 @@ if __name__=='__main__':
     parser.add_argument('sdk',choices=['prepare','macosx','iphoneos','iphonesimulator','appletvos','appletvsimulator'])
     parser.add_argument('-j',type=int,default=4)
     parser.add_argument('--metal-gs',action=argparse.BooleanOptionalAction,default=True,help='Build the Metal GS rasterizer (default); disable for a software-only reference build')
-    parser.add_argument('--pal',action='store_true',help='Link all three prepared PAL modules with the HP2 runtime')
+    parser.add_argument('--pal',action='store_true',help='Link the prepared PAL modules (LINKED) with the HP2 runtime')
     args=parser.parse_args()
     if args.sdk=='prepare': prepare(args.work)
     else: build(args.work,args.sdk,args.j,list(LINKED) if args.pal else None,args.metal_gs)

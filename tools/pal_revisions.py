@@ -25,8 +25,8 @@ REVISIONS = {
 
 TAGS = dict(zip(REVISIONS, ('ug', 'ug2', 'mw', 'carbon', 'prostreet', 'undercover')))
 # Modules that --pal links: only titles whose reference runs (record, learn, census, race-census) and
-# pal_native are done. Carbon, ProStreet and Undercover are listed for import only until then.
-LINKED = ('ug', 'ug2', 'mw')
+# pal_native are done. All six are done (Carbon, ProStreet and Undercover on 24 Dec 2026).
+LINKED = ('ug', 'ug2', 'mw', 'carbon', 'prostreet', 'undercover')
 
 
 def catalog(work, modules=()):

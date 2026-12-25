@@ -11,9 +11,10 @@ from pal_iop import record as record_iop
 from lift_trace import generate
 from prepare import external, ROOT, run
 
-# These three targets were reported by the EE dispatcher on the supplied discs.
+# These targets (one per disc) were reported by the EE dispatcher on the supplied discs.
 # Each is an entry to the program loaded separately after the boot ELF.
-WINDOW = {'SLES_519.67':0x010486a4,'SLES_527.25':0x01c654a4,'SLES_535.59':0x01a5ba24}
+WINDOW = {'SLES_519.67':0x010486a4,'SLES_527.25':0x01c654a4,'SLES_535.59':0x01a5ba24,
+          'SLUS_214.94':0x01ca00a4,'SLES_550.05':0x01c8d430,'SLES_553.53':0x01ca3e2c}
 
 
 def prepare(work, boot, dest, serial, misses=()):
@@ -107,7 +108,7 @@ def build(work, dest, serial, jobs):
     build_dir = dest/'strict-macosx'
     run('cmake','-S',ROOT/'retail','-B',build_dir,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release',
         '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG','-DCMAKE_OSX_ARCHITECTURES=arm64',
-        '-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0','-DNFS_BOOT_SERIAL='+serial,'-DNFS_PAL=ON',
+        '-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0','-DNFS_BOOT_SERIAL='+serial,'-DNFS_PAL='+('ON' if serial.startswith('SLES') else 'OFF'),
         '-DREFERENCE='+str(work/'upstream/hp2/.local/ps2-native-recomp'),'-DPRIVATE='+str(dest))
     run('cmake','--build',build_dir,'--parallel',str(jobs))
 

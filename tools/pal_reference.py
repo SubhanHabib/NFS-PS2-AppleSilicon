@@ -44,7 +44,7 @@ def pad_arguments(path):
 
 
 def record(work, iso, action, frames, pad=None, resume=None):
-    _, _, dest = paths(work, iso)
+    disc, _, dest = paths(work, iso)
     driving = action in ('race-census','event-census')
     census = action == 'census' or driving
     learn = action == 'learn' or census
@@ -58,7 +58,8 @@ def record(work, iso, action, frames, pad=None, resume=None):
     (trace/'entries.txt').touch()
     shots=(output if driving else trace)/'shots'
     shots.mkdir(exist_ok=True)
-    cmd = [runner,'--disc',iso,'--game-dir',trace,'--pal','--memcard',output/'card.ps2',
+    # Carbon CE is a USA (60 Hz) disc; only European serials run in PAL mode.
+    cmd = [runner,'--disc',iso,'--game-dir',trace,*(['--pal'] if disc['serial'].startswith('SLES') else []),'--memcard',output/'card.ps2',
            '--frames',str(frames),'--misses',output/'misses.txt',
            '--frames-dir',shots,'--frame-every','250' if learn else '100']
     if resume: cmd.extend(['--load-state',resume.resolve()])

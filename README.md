@@ -22,6 +22,7 @@ One app for several Need for Speed games from the PS2. Each game's code is recom
 - **Works now:** Hot Pursuit 2 (USA), and Underground, Underground 2 and Most Wanted (Europe)
 - **Races, not fully checked:** Carbon Collector's Edition (USA), ProStreet and Undercover (Europe). They race on the iPad, but saves and longer play are not checked yet (see [Status](#status))
 - **Planned:** Apple TV 4K (2022 model and newer). Not built yet
+- **Not ready to install yet:** see [Install](#install)
 - **Game files are not included.** You choose your own copy of each game in the app. The app copies what it needs from it
 
 ## Pictures
@@ -42,7 +43,12 @@ The menus and touch controls are drawn on a Mac by the app's own code. The devic
 
 ## Install
 
-1. Download `NFS-PS2-Recomps.ipa` from the [Releases](https://github.com/username-promised-to-me-3000-years-ago/NFS-PS2-AppleSilicon/releases) page
+> [!WARNING]
+> **Not installable yet without a Mac.** There is no download yet. Today the game code is translated on a Mac when the app is built, so every build holds game code and can't be shared. We're moving that translation into the app, so it happens on your iPhone or iPad from your own disc. Until that works, the steps below won't work for you. Watch this repo for the first release.
+
+When it is ready:
+
+1. Download `NFS-PS2.ipa` from the [Releases](https://github.com/username-promised-to-me-3000-years-ago/NFS-PS2-AppleSilicon/releases) page
 2. Install it with [SideStore](https://sidestore.io), [AltStore](https://altstore.io) or [Sideloadly](https://sideloadly.io)
    - With a free Apple ID you must refresh the app every 7 days. The tool does this for you
 3. Open **NFS PS2** and [add your game](#add-your-game)

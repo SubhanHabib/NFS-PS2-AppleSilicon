@@ -87,6 +87,18 @@ set_property(SOURCE Interp.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${REFERENCE}
 target_compile_definitions(hp2native PRIVATE ps2=hp2_ps2 gen=hp2_gen register_generated_code=hp2_register_ee register_generated_vu=hp2_register_vu)
 target_compile_definitions(hp2native PRIVATE NFS_BOOT_SERIAL="${NFS_BOOT_SERIAL}" NFS_PAL=$<BOOL:${NFS_PAL}>)
 target_compile_options(hp2native PRIVATE -ffp-contract=off -w)
+# Translating the game's code on the device instead of in the build (docs/on-device.md). Off: work in progress.
+option(PS2_ONDEVICE_COMPILE "Translate and compile the game's code inside the app (needs ONDEVICE_LLVM_DIR)" OFF)
+if(PS2_ONDEVICE_COMPILE)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../ondevice/OnDevice.cmake")
+    target_sources(hp2native PRIVATE ${ondevice_sources})
+    target_include_directories(hp2native PRIVATE "${rt}/src" "${REFERENCE}/recomp" "${CMAKE_CURRENT_SOURCE_DIR}/../ondevice")
+    target_compile_definitions(hp2native PRIVATE ${ondevice_definitions})
+    # clang and lld are built without RTTI: the files that use them must match, and only they see the LLVM headers.
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../ondevice/compiler/InProcessCompiler.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/../ondevice/compiler/Linker.cpp"
+        PROPERTIES COMPILE_OPTIONS "-fno-rtti" INCLUDE_DIRECTORIES "${ONDEVICE_LLVM_DIR}/include")
+    target_link_libraries(hp2native PUBLIC ${ondevice_libraries})
+endif()
 include(Modules.cmake)
 include(vu1fast/VU1Fast.cmake)  # vu1gpu: faster VU1 tables (PS2_VU1, VU1FAST_DEFAULT)
 include(eefast/EEFast.cmake)  # eegpu: PS2_EE fast build (EEFAST, off by default)

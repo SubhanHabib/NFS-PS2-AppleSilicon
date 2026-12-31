@@ -51,7 +51,9 @@ bool build_library(const LibraryJob &job, LibraryTiming &timing, std::string &lo
     // The device has no SDK: standard headers come from the precompiled header, their names from the empty stubs.
     std::vector<std::string> args = job.flags;
     args.insert(args.end(), {"-target", tc.target, "-isysroot", tc.empty, "-resource-dir", tc.empty, "-nostdinc++",
-                             "-isystem", tc.stubs, "-Xclang", "-fno-validate-pch", "-Wno-unused-command-line-argument"});
+                             "-isystem", tc.stubs, "-Xclang", "-fno-validate-pch", "-Wno-unused-command-line-argument",
+                             // game code needs no stack canaries: they cost time in every function and call into libSystem
+                             "-fno-stack-protector"});
     if (tc.pch) args.insert(args.end(), {"-include-pch", tc.pch(optimisation_of(job.flags))});
 
     auto t = std::chrono::steady_clock::now();
@@ -95,12 +97,5 @@ bool build_library(const LibraryJob &job, LibraryTiming &timing, std::string &lo
     }
     return true;
 }
-
-#ifndef ONDEVICE_HAVE_LLD
-bool link_dylib(const std::vector<std::string> &, const std::string &, const std::string &, std::string &log) {
-    log += "this build has no linker (ONDEVICE_HAVE_LLD)\n";
-    return false;
-}
-#endif
 
 }  // namespace ondevice

@@ -91,11 +91,13 @@ static const NativeRevision revisions[] = {
     {"SLES_553.53",true,undercover_register_ee,undercover_register_vu,ps2::iop::undercover::hp2_iop_dispatch},
 #endif
 };
+#ifndef PS2_ONDEVICE_COMPILE  // on-device builds use the runtime's live translation (ee_live.cpp)
 namespace ps2::ee::live {
 bool translate_missing(uint32_t) { ++coverage.eeMisses; return false; }
 void frame_tick() {}
 bool active() { return false; }
 }
+#endif
 namespace {
 std::mutex session;
 std::atomic<bool> stopping;

@@ -119,7 +119,8 @@ With `-DPS2_ONDEVICE_COMPILE=ON -DONDEVICE_LLVM_DIR=<iOS clang/lld/LLVM install>
 - No builder paths ship: make-headers.sh makes the .pch files in /private/tmp/ps2-ondevice-headers, the runtime compiles
   with -ffile-prefix-map=$HOME/=, and wgpu-native with --remap-path-prefix (tools/metal_device.py).
 - Notices: Notices/llvm.txt (Apache-2.0 WITH LLVM-exception) and Notices/apple-libc-headers.txt (APSL 2.0 and the BSD
-  notices of the SDK headers inside the .pch files).
+  notices of the SDK headers inside the .pch files). The .pch files must be made with build-llvm-ios.sh's host clang:
+  a clang with zstd or zlib (Homebrew's) packs the headers, and the device's clang cannot read them (seen on the iPad).
 - Limits: ee_live starts once per process (a second game needs an app restart); the first session waits for the whole
   boot program's translation; nothing has run on a device yet.
 

@@ -12,14 +12,12 @@ common=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCL
         -DLLVM_INCLUDE_DOCS=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_LIBEDIT=OFF
         -DLLVM_ENABLE_TERMINFO=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DCLANG_ENABLE_ARCMT=OFF -DLLVM_TARGETS_TO_BUILD=AArch64)
 
-# 1. The Mac side: tablegen tools for the cross build. HOST_CLANG=1 also builds a clang for the precompiled headers; without it,
-#    make-headers.sh can use any clang of the same release (the device compiles with -fno-validate-pch, which skips the
-#    branch check; the AST format is the release's own).
+# 1. The Mac side: tablegen tools for the cross build, and a clang for the precompiled headers (make-headers.sh). That clang
+#    must come from here: a clang built with zstd or zlib (Homebrew's) packs the headers inside the .pch with it, and the
+#    device's clang has neither ("malformed or corrupted precompiled file: LLVM was not built with LLVM_ENABLE_ZSTD", seen
+#    on the iPad 31 Dec). With no libc++ of its own it also takes the SDK's libc++ headers, the ones iOS's libc++ matches.
 cmake -S $SRC/llvm -B $OUT/host "${common[@]}" -DLLVM_ENABLE_PROJECTS=clang -DCMAKE_INSTALL_PREFIX=$OUT/host-install
-nice -n 15 ninja -C $OUT/host -j $JOBS llvm-tblgen llvm-min-tblgen clang-tblgen
-if [[ ${HOST_CLANG:-0} == 1 ]]; then
-    nice -n 15 ninja -C $OUT/host -j $JOBS clang
-fi
+nice -n 15 ninja -C $OUT/host -j $JOBS llvm-tblgen llvm-min-tblgen clang-tblgen clang
 
 # 2. iOS: libraries only, no programs (an app cannot start them anyway).
 cmake -S $SRC/llvm -B $OUT/ios "${common[@]}" -DLLVM_ENABLE_PROJECTS="clang;lld" -DCMAKE_INSTALL_PREFIX=$OUT/ios-install \

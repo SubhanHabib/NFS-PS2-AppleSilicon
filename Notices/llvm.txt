@@ -1,7 +1,7 @@
 LLVM, Clang, LLD and libc++ 23.1.7 (clean app only), https://llvm.org
 Copyright the LLVM Project contributors. Licence: Apache-2.0 WITH LLVM-exception (text below).
 The clean app contains the Clang compiler and LLD linker libraries, and its compiler files (OnDevice/std-O0.pch,
-std-O1.pch) hold the libc++ and Clang headers, all unmodified.
+std-O1.pch) hold Clang's own headers and the libc++ headers of the iPhoneOS SDK, all unmodified.
 
 ==============================================================================
 The LLVM Project is under the Apache License v2.0 with LLVM Exceptions:

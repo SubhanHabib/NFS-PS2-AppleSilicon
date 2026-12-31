@@ -1,8 +1,9 @@
-Apple Libc and XNU headers from the iPhoneOS 27.2 SDK (clean app only), https://github.com/apple-oss-distributions/Libc
-The clean app's compiler files (OnDevice/std-O0.pch, std-O1.pch) hold 164 unmodified C headers of the SDK, each with its
-own notice inside: 145 under the Apple Public Source License 2.0 (text below), 14 under BSD licences (notices below),
+Apple Libc, XNU and libc++ headers from the iPhoneOS 27.2 SDK (clean app only), https://github.com/apple-oss-distributions/Libc
+The clean app's compiler files (OnDevice/std-O0.pch, std-O1.pch) hold 179 unmodified C headers of the SDK, each with its
+own notice inside: 161 under the Apple Public Source License 2.0 (text below), 13 under BSD licences (notices below),
 4 with an Apple copyright line only (arm/_limits.h, arm/_types.h, arm/signal.h, stdint.h) and machine/limits.h, which
-says it is public domain. The translated game code is compiled against them on the device.
+says it is public domain. They also hold the SDK's libc++ headers (Apache-2.0 WITH LLVM-exception, see llvm.txt). The
+translated game code is compiled against them on the device.
 
 APPLE PUBLIC SOURCE LICENSE Version 2.0 -  August 6, 2003
 
@@ -366,36 +367,6 @@ SUCH DAMAGE.
 
 ------------------------------------------------------------------------
 
-Headers: _langinfo.h, langinfo.h
-
-Copyright (c) 2001 Alexey Zelkin <phantom@FreeBSD.org>
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-2. Redistributions in binary form must reproduce the above copyright
-   notice, this list of conditions and the following disclaimer in the
-   documentation and/or other materials provided with the distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
-OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
-HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
-LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
-OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
-SUCH DAMAGE.
-
-$FreeBSD: /repoman/r/ncvs/src/include/langinfo.h,v 1.6 2002/09/18 05:54:25 mike Exp $
-
-------------------------------------------------------------------------
-
 Headers: _locale.h, locale.h
 
 Copyright (c) 1991, 1993
@@ -647,6 +618,46 @@ SUCH DAMAGE.
 
 @(#)assert.h	8.2 (Berkeley) 1/21/94
 $FreeBSD: src/include/assert.h,v 1.4 2002/03/23 17:24:53 imp Exp $
+
+------------------------------------------------------------------------
+
+Headers: nl_types.h
+
+Copyright (c) 1996 The NetBSD Foundation, Inc.
+All rights reserved.
+
+This code is derived from software contributed to The NetBSD Foundation
+by J.T. Conklin.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. All advertising materials mentioning features or use of this software
+   must display the following acknowledgement:
+       This product includes software developed by the NetBSD
+       Foundation, Inc. and its contributors.
+4. Neither the name of The NetBSD Foundation nor the names of its
+   contributors may be used to endorse or promote products derived
+   from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+$FreeBSD: src/include/nl_types.h,v 1.11 2005/02/27 16:20:53 phantom Exp $
 
 ------------------------------------------------------------------------
 

@@ -62,7 +62,7 @@ Measured 31 Dec on the Mac (ondevice/compiler, clang 23 as a library in the proc
 
 - Most Wanted's whole boot ELF in live form (`eerecomp --live-image`, 370 units, 1.32 MB of code): 371 files, 64 s on
   3 threads, 972 MB peak. The objects need only three symbols from outside: ___stack_chk_fail, ___stack_chk_guard and
-  _memset_pattern16. Game code is compiled without stack canaries, and Linker.cpp links against a names-only
+  _memset_pattern16. Game code is compiled without stack canaries, and the linker (PSTouch-iOS Sources/PSTouchCompile/Linker.cpp) links against a names-only
   libSystem stub that it writes itself, so the device needs no SDK to link either.
 - Shipped header files (ondevice/make-headers.sh): the precompiled standard headers carry the header text inside
   (`-Xclang -fmodules-embed-all-files`). Tested: same machine code with the SDK copy they were made from deleted.

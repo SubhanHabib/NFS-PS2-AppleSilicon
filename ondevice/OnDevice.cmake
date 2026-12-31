@@ -3,6 +3,8 @@
 # PS2_ONDEVICE_COMPILE is on. Needs clang, lld and LLVM built as static libraries for iOS (ONDEVICE_LLVM_DIR, the install folder).
 set(ONDEVICE_LLVM_DIR "" CACHE PATH "clang, lld and LLVM static libraries built for iOS (install folder)")
 set(od "${CMAKE_CURRENT_LIST_DIR}")
+# The in-process compiler and linker are shared with the PS3 app: PSTouch-iOS, next to this repository (as tools/build.py finds it).
+set(PSTOUCH_COMPILE_DIR "${od}/../../PSTouch-iOS/Sources/PSTouchCompile" CACHE PATH "PSTouch-iOS Sources/PSTouchCompile")
 set(od_upstream "${REFERENCE}")
 
 function(od_patch var from to)
@@ -48,9 +50,9 @@ set(ondevice_sources
     "${CMAKE_CURRENT_BINARY_DIR}/ee_live_ondevice.cpp"
     "${od_upstream}/recomp/eerecomp_gen.cpp" "${od_upstream}/recomp/codegen.cpp" "${od_upstream}/recomp/analysis.cpp"
     "${od_upstream}/recomp/elf.cpp" "${od_upstream}/recomp/snr2.cpp"
-    "${od}/compiler/InProcessCompiler.cpp" "${od}/compiler/LiveLibrary.cpp" "${od}/compiler/Linker.cpp" "${od}/OnDeviceSetup.cpp"
+    "${PSTOUCH_COMPILE_DIR}/InProcessCompiler.cpp" "${od}/compiler/LiveLibrary.cpp" "${PSTOUCH_COMPILE_DIR}/Linker.cpp" "${od}/OnDeviceSetup.cpp"
     ${od_headers})
-set(ondevice_include_dirs "${rt}/src" "${od_upstream}/recomp" "${od}")  # LLVM headers: compiler sources only (retail/CMakeLists.txt)
+set(ondevice_include_dirs "${rt}/src" "${od_upstream}/recomp" "${od}" "${PSTOUCH_COMPILE_DIR}/include")  # LLVM headers: compiler sources only (retail/CMakeLists.txt)
 set(ondevice_definitions PS2_ONDEVICE_COMPILE=1)
 if(NOT ONDEVICE_LLVM_DIR)
     message(FATAL_ERROR "PS2_ONDEVICE_COMPILE needs ONDEVICE_LLVM_DIR: clang, lld and LLVM built for iOS (docs/on-device.md)")

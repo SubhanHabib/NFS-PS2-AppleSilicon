@@ -1,5 +1,6 @@
 #include "LiveLibrary.hpp"
 #include "InProcessCompiler.hpp"
+#include "Linker.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -118,7 +119,7 @@ bool build_library(const LibraryJob &job, LibraryTiming &timing, std::string &lo
     if (failed.load() || (job.cancel && job.cancel->load())) return false;
 
     t = std::chrono::steady_clock::now();
-    if (!link_dylib(objects, job.library, tc.target, log)) return false;
+    if (!link_library({objects, job.library, tc.target}, log)) return false;
     timing.link = since(t);
 
     if (tc.sign) {

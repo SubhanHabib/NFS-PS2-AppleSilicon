@@ -34,8 +34,4 @@ struct LibraryTiming { double compile = 0, link = 0, sign = 0; };
 // False when any step failed or was cancelled; what went wrong is appended to `log`.
 bool build_library(const LibraryJob &job, LibraryTiming &timing, std::string &log);
 
-// Links object files into a dylib. False without a built-in linker (ONDEVICE_HAVE_LLD) or on failure.
-bool link_dylib(const std::vector<std::string> &objects, const std::string &library, const std::string &target,
-                std::string &log);
-
 }  // namespace ondevice

@@ -130,10 +130,10 @@ option(PS2_ONDEVICE_COMPILE "Translate and compile the game's code inside the ap
 if(PS2_ONDEVICE_COMPILE)
     include("${CMAKE_CURRENT_SOURCE_DIR}/../ondevice/OnDevice.cmake")
     target_sources(hp2native PRIVATE ${ondevice_sources})
-    target_include_directories(hp2native PRIVATE "${rt}/src" "${REFERENCE}/recomp" "${CMAKE_CURRENT_SOURCE_DIR}/../ondevice")
+    target_include_directories(hp2native PRIVATE "${rt}/src" "${REFERENCE}/recomp" "${CMAKE_CURRENT_SOURCE_DIR}/../ondevice" "${PSTOUCH_COMPILE_DIR}/include")
     target_compile_definitions(hp2native PRIVATE ${ondevice_definitions})
     # clang and lld are built without RTTI: the files that use them must match, and only they see the LLVM headers.
-    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/../ondevice/compiler/InProcessCompiler.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/../ondevice/compiler/Linker.cpp"
+    set_source_files_properties("${PSTOUCH_COMPILE_DIR}/InProcessCompiler.cpp" "${PSTOUCH_COMPILE_DIR}/Linker.cpp"
         PROPERTIES COMPILE_OPTIONS "-fno-rtti" INCLUDE_DIRECTORIES "${ONDEVICE_LLVM_DIR}/include")
     target_link_libraries(hp2native PUBLIC ${ondevice_libraries})
 endif()

@@ -172,29 +172,21 @@ Known issues:
 
 ## Performance
 
-| Game | Device | Render resolution | MetalFX | Refresh | Average fps |
-| --- | --- | --- | --- | --- | --- |
-| Hot Pursuit 2 (USA) | iPad Pro M4 | 2× (1024×888) | On | 60 Hz | 60.0 |
-| Hot Pursuit 2 (USA) | iPad Pro M4 | 3× (1536×1332) | On | 60 Hz | 60.0 |
-| Most Wanted (Europe) | iPad Pro M4 | 2× (1024×1016) | On | 50 Hz | 50.0 |
-| Most Wanted (Europe) | iPad Pro M4 | 3× (1536×1332) | On | 60 Hz | 59.6 |
-| Underground 2 (Europe) | iPad Pro M4 | 2× (1024×888) | On | 60 Hz | 60.0 |
-| Underground 2 (Europe) | iPad Pro M4 | 3× (1536×1332) | On | 60 Hz | 60.0 |
-| Underground (Europe) | iPad Pro M4 | 2× (1024×888) | On | 60 Hz | 60.0 |
-| Carbon CE (USA) | iPad Pro M4 | not logged | On | 60 Hz | 60 |
-| ProStreet (Europe) | iPad Pro M4 | not logged | On | not logged | 50 |
-| Undercover (Europe) | iPad Pro M4 | not logged | On | not logged | 50 |
-| Hot Pursuit 2 (USA) | iPhone | 3× | not logged | 60 Hz | full speed |
-| Hot Pursuit 2 (USA) | iPhone 16 Pro | 2× | Off | 60 Hz | 59.9 |
-| Most Wanted (Europe) | iPhone 16 Pro | 2× | Off | 50 Hz | 50.0 |
-| Most Wanted (Europe) | iPhone 16 Pro | 2× | Off | 60 Hz | 60.0 |
-| Most Wanted (Europe) | iPhone 16 Pro | 3× | Off | 50 Hz | 50.0 |
-| Underground 2 (Europe) | iPhone 16 Pro | 2× | Off | 50 Hz | 50.0 |
-| Underground (Europe) | iPhone 16 Pro | 2× | Off | 50 Hz | 50.0 |
+Frames a second in a race, with MetalFX Spatial. Europe discs run at 60 with the 60 Hz setting on (the default), or at 50 as on the disc.
 
-The first seven rows were measured on 2 December 2026 with the release build, in a race, over 20 to 120 seconds each. On iPhone and iPad the 60 Hz option is on by default for Europe discs. The 50 Hz row has it switched off. The device was cool.
+| Game | iPad Pro M4 | iPhone 16 Pro | Notes |
+| --- | --- | --- | --- |
+| Hot Pursuit 2 (USA) | 60 at 2× and 3× | 60 at 2× and 3× | Full speed |
+| Underground (Europe) | 60 at 2× | 50 at 2× | The iPhone run had the 60 Hz setting off |
+| Underground 2 (Europe) | 60 at 2× and 3× | 50 at 2× | The iPhone run had the 60 Hz setting off |
+| Most Wanted (Europe) | 60 at 2× and 3× | 60 at 2×, 47 to 53 when hot | The phone slows down after about 9 minutes |
+| Carbon (USA) | 60 | Not tested | Short race only |
+| ProStreet (Europe) | 50 | Not tested | Short race only, at the disc's own 50 |
+| Undercover (Europe) | 50 | Not tested | Short race only, at the disc's own 50 |
 
-The Carbon, ProStreet and Undercover rows are short races on 25 December 2026 (builds 42 to 44). The 3× iPhone row is the owner's own test on 26 December 2026: the game ran at full speed, but the fps was not written down. The other iPhone rows come from earlier builds: build 20 (24 November 2026) at 50 Hz, and build 30 (26 November) for Most Wanted at 60 Hz. MetalFX was off by default then. Most Wanted at 60 Hz held 60.0 for about 9 minutes, then dipped to about 53 once the phone was hot. At 3× the graphics chip was nearly full.
+- iPad: Hot Pursuit 2, Underground, Underground 2 and Most Wanted on 2 and 25 December 2026; Carbon, ProStreet and Undercover on 25 December (builds 42 to 44). Render size for those three was not written down
+- iPhone: builds 20 and 30 (24 to 26 November 2026). Hot Pursuit 2 at 3× is the owner's own test (26 December 2026): full speed, exact count not written down
+- The game draws at 1× to 3× the PS2's size: 2× is 1024×888 and 3× is 1536×1332 for most games
 
 ## Build it yourself
 

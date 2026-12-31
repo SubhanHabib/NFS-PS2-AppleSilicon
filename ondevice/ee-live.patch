@@ -1,15 +1,23 @@
 --- a/runtime/src/ee_live.cpp
 +++ b/runtime/src/ee_live.cpp
-@@ -77,6 +77,8 @@
+@@ -77,6 +77,16 @@
      bool sparse = false;                  // a loaded program (not a window): checked by the first words of its functions
      std::vector<std::uint32_t> candidates;   // pointers into the image that were found in memory when the quick library was made
      std::vector<std::uint32_t> entries;      // the entry points the quick library was made from
 +    bool merge = false;                   // the program's own code as one library, in place of the libraries in `replaces` (maybe_merge)
 +    std::vector<fs::path> replaces;
++    // PS2_LIVE_SIGN_LATER: the translation of a stop, built while the interpreter runs that code (queue_miss). Its library cannot load
++    // before a computer signs it, so the game has nothing to wait for.
++    bool miss = false;
++    bool region = false, flat = false;    // as in translate_missing
++    std::uint32_t pc = 0;                 // the first stop it was made for
++    std::size_t stops = 1;                // stops that joined it before it started
++    recomp::LiveRequest request;          // the request as the stop made it
++    std::vector<std::uint32_t> accepted;  // filled in by the worker: the entry points the library serves
      // Filled in by the worker before the state turns kBuilt or kFailed.
      fs::path library;
      std::string error;
-@@ -124,6 +126,20 @@
+@@ -124,6 +134,20 @@
      std::vector<std::uint32_t> main_entries;
      bool analysed = false;
      std::size_t libraries = 0;            // loaded from the cache or made in this run
@@ -30,7 +38,7 @@
      Clock::time_point began = Clock::now();
  
      // Background translation of settled windows. Everything here but what is marked is used by the emulation thread only.
-@@ -207,9 +223,30 @@
+@@ -207,9 +231,30 @@
      ps2::add_modules_ranked(table, n, rank, soft.data());
      modules += n;
      ++g->libraries;
@@ -61,7 +69,7 @@
  bool is_cache_library(const fs::path &p, std::string &prefix) {
      const std::string name = ps2::os::utf8(p.filename());
      const std::size_t dash = name.find('-');
-@@ -402,6 +439,13 @@
+@@ -402,6 +447,13 @@
  
  // The analysis of the program itself (about half a second for a big game), made once: by whoever needs it first, or ahead of time by
  // the thread prepare_in_background() starts. Everything that needs it waits for the lock.
@@ -75,7 +83,7 @@
  void ensure_analysis() {
      std::error_code error;
      std::lock_guard lock(g->prep_mutex);
-@@ -440,10 +484,11 @@
+@@ -440,10 +492,11 @@
  
  // Translates, compiles and links one request into a library file of the cache (not loaded yet). `what` names it in messages. A
  // background build compiles below normal priority, never starves into normal on its own, and goes to normal when `urgent` is set.
@@ -89,7 +97,16 @@
      request.prefix = "m_" + request.name + "_" + id + "_";
      request.stamp = g->stamp;
      b.work = g->cache / ("work-" + id);
-@@ -530,8 +575,33 @@
+@@ -523,6 +576,8 @@
+         }
+         const auto began = Clock::now();
+         recomp::LiveRequest request;
++        if (job->miss) request = job->request;   // made by the stop, with all it needs
++        else {
+         request.base = job->base;
+         request.image = job->image;
+         request.name = job->name;
+@@ -530,12 +585,40 @@
          request.sparse_checks = job->sparse;
          request.candidates = job->candidates;
          request.entries = job->entries;
@@ -119,13 +136,20 @@
 +        } else {
 +            add_window_entries(request, job->static_calls, job->known_entries);
 +        }
++        }
 +        const Built built = g->quitting.load() || job->cancel.load() ? Built{}
++                            : job->miss ? build_library(request, "0x" + lb::hex(job->pc, 8) + " in the background", true, &job->urgent, &job->cancel, job->quick)
 +                            : job->merge ? build_library(request, "the program's own code as one library", true, &job->urgent, &job->cancel, false, true, true)
 +                                         : build_library(request, "the window " + job->name, true, &job->urgent, &job->cancel, job->quick, job->upgrade);
          job->timing = built.timing;
          job->files = built.files;
          job->code = built.generated.code;
-@@ -611,6 +681,42 @@
+         job->entry_points = built.generated.accepted.size();
++        if (job->miss) job->accepted.assign(built.generated.accepted.begin(), built.generated.accepted.end());
+         job->library = built.library;
+         job->error = built.why;
+         job->no_code = !built.ok && built.generated.error.rfind("none of the entry points is code", 0) == 0;
+@@ -611,6 +694,61 @@
  void finish_background(const std::shared_ptr<BgJob> &job) {
      std::error_code error;
      const std::uint32_t size = static_cast<std::uint32_t>(job->image.size());
@@ -165,10 +189,29 @@
 +            static_cast<double>(freed) / 1048576.0, job->seconds, job->timing.generate, job->timing.compile, job->timing.link, job->code, job->entry_points, job->files);
 +        return;
 +    }
++    if (job->miss) {
++        if (job->state != kBuilt) {
++            say("the background translation of the stop at 0x%08X did not work%s%s: the interpreter goes on running that code", job->pc, job->error.empty() ? "" : ": ", job->error.c_str());
++            return;
++        }
++        std::size_t modules = 0;
++        if (!load_library(job->library, modules, job->quick ? 0 : 1)) {
++            for (const std::uint32_t entry : job->accepted) g->failed.insert(entry);   // all of it waits for the signing
++            say("kept %s to be signed outside the app (PS2_LIVE_SIGN_LATER): the stop at 0x%08X%s, %.1f s after it (translate %.1f, compile %.1f, link %.1f), %zu entry points, %zu instructions, %zu files",
++                ps2::os::utf8(job->library.filename()).c_str(), job->pc, job->stops > 1 ? (" and " + std::to_string(job->stops - 1) + " more").c_str() : "", lb::seconds_since(job->queued),
++                job->timing.generate, job->timing.compile, job->timing.link, job->entry_points, job->code, job->files);
++            return;
++        }
++        // It loads after all (the system takes the library as it is): as a stop's library, without the follow-up builds of translate_missing.
++        if (!job->request.focused) write_marker(job->name, job->quick);
++        if (!job->flat) remember(job->name, job->base, job->request.image, {job->pc}, job->region);
++        say("switched in the background translation of the stop at 0x%08X, %.1f s after it: %zu entry points, %zu files", job->pc, lb::seconds_since(job->queued), job->entry_points, job->files);
++        return;
++    }
      if (job->cancel.load()) {
          if (g->verbose) say("the background translation of window 0x%08X (image %s) was ended: the window changed", job->base, job->name.c_str());
          return;
-@@ -633,7 +739,7 @@
+@@ -633,7 +771,7 @@
          std::size_t modules = 0;
          if (!load_library(job->library, modules, 1)) {
              say("the library made in the background does not load (%s)", ps2::os::utf8(job->library.filename()).c_str());
@@ -177,7 +220,7 @@
              return;
          }
          g->fast.erase(job->name);
-@@ -658,7 +764,7 @@
+@@ -658,7 +796,7 @@
      std::size_t modules = 0;
      if (!load_library(job->library, modules, job->quick ? 0 : 1)) {
          say("the library made in the background does not load (%s)", ps2::os::utf8(job->library.filename()).c_str());
@@ -186,7 +229,16 @@
          return;
      }
      g->whole.insert(job->name);
-@@ -771,6 +877,7 @@
+@@ -714,7 +852,7 @@
+ bool use_background(std::uint32_t pc, std::uint32_t base, const std::string &name) {
+     std::shared_ptr<BgJob> job;
+     for (const std::shared_ptr<BgJob> &candidate : g->active)
+-        if (candidate->base == base && candidate->name == name && !candidate->upgrade) job = candidate;   // an upgrade is not waited for: the window has a library
++        if (candidate->base == base && candidate->name == name && !candidate->upgrade && !candidate->miss) job = candidate;   // an upgrade is not waited for: the window has a library
+     if (!job) return false;
+     if (job->state == kQueued) {
+         std::lock_guard lock(g->mutex);
+@@ -771,6 +909,7 @@
  
  constexpr std::uint32_t kWatchEvery = 8;      // frames between two looks at the windows (about 0.13 s)
  constexpr int kSettledChecks = 3;             // looks in a row that saw the same content: about 0.4 s of no change
@@ -194,15 +246,24 @@
  constexpr int kJobsPerWindow = 4;             // background builds for one window in a run (a window that keeps changing is not chased)
  constexpr std::size_t kMaxActive = 4;         // builds waiting for the worker
  
-@@ -902,9 +1009,16 @@
+@@ -833,7 +972,8 @@
+         // result is checked word by word against the window whenever it is entered, and it only replaces a library that already serves
+         // this code. A game that keeps data inside the code's 16 KiB units (Metal Gear Solid 3's stage images) changes the window all the time,
+         // and before this the build of 60 to 90 s was ended every time, so that code stayed on the slower -O0 build for good.
+-        const bool state_ok = (job->state == kQueued || job->state == kRunning) && !job->upgrade;
++        // A stop's build in a test run (PS2_LIVE_SIGN_LATER) is not stale either: its library checks the words of its code on entry the same way.
++        const bool state_ok = (job->state == kQueued || job->state == kRunning) && !job->upgrade && !job->miss;
+         if (state_ok && !job->cancel.load() && (recomp::window_extent(g_ram, kRamSize, job->base) != size || std::memcmp(g_ram + job->base, job->image.data(), size) != 0)) {
+             job->cancel = true;
+             if (job->state == kQueued) {
+@@ -902,9 +1042,16 @@
  
  }  // namespace
  
--void frame_tick() {
--    if (!g || !g->ready || !g->background) return;
 +void maybe_merge();
 +
-+void frame_tick() {
+ void frame_tick() {
+-    if (!g || !g->ready || !g->background) return;
 +    if (!g || !g->ready) return;
      if (g->done_count.load()) take_finished();
 +    if (++g->merge_tick >= kWatchEvery * 4) {
@@ -213,7 +274,7 @@
      if (++g->tick < kWatchEvery) return;
      g->tick = 0;
      watch_windows();
-@@ -940,6 +1054,7 @@
+@@ -940,6 +1087,7 @@
      g->quick_flags = lb::compile_flags(quick == "off" ? opt : quick);
      g->two_step = quick != "off" && g->quick_flags != g->flags;
      g->keep_work = !ps2::os::env("PS2_EE_LIVE_KEEP").empty();
@@ -221,7 +282,7 @@
      g->jobs = std::clamp<std::size_t>(std::thread::hardware_concurrency() * 3 / 4, 2, 9);   // a build in the background: most of the machine, below normal priority
      g->jobs_now = std::clamp<std::size_t>(std::thread::hardware_concurrency(), 2, 16);   // the game is paused while this runs: all of it
      if (const std::string v = ps2::os::env("PS2_EE_LIVE_JOBS"); !v.empty()) g->jobs = g->jobs_now = std::clamp<std::size_t>(std::strtoul(v.c_str(), nullptr, 10), 1, 16);
-@@ -973,6 +1088,8 @@
+@@ -973,6 +1121,8 @@
                  } else {
                      fs::remove(e.path(), error);
                  }
@@ -230,7 +291,7 @@
              } else if (e.is_regular_file() && is_cache_library(e.path(), prefix)) {
                  if (prefix == mine) libraries.push_back(e.path());
                  else fs::remove(e.path(), error);
-@@ -981,7 +1098,33 @@
+@@ -981,7 +1131,33 @@
              }
          }
          std::sort(libraries.begin(), libraries.end());
@@ -264,7 +325,7 @@
              // A quick library has a q after the dash; it runs only where no better one of the same content has the function.
              const std::string name = ps2::os::utf8(p.filename());
              if (load_library(p, modules, name.find('q', 9) == std::string::npos ? 1 : 0)) ++files;
-@@ -1001,7 +1144,7 @@
+@@ -1001,7 +1177,7 @@
      g->background = bg != "0" && bg != "off";
      g->verbose = !ps2::os::env("PS2_EE_LIVE_VERBOSE").empty();
      g->watch.assign(g->windows.size(), Watch{});
@@ -273,7 +334,7 @@
      g->ready = true;
      say("translating code the build does not have while the game runs%s, with %s, into %s", g->background ? " (windows that settle are translated in the background)" : "", ps2::os::utf8(g->compiler).c_str(), cache.c_str());
  }
-@@ -1058,7 +1201,8 @@
+@@ -1058,7 +1234,8 @@
      found.erase(std::remove_if(found.begin(), found.end(), [&](std::uint32_t target) {
          std::uint32_t word;
          std::memcpy(&word, g_ram + target, 4);
@@ -283,7 +344,7 @@
      }), found.end());
      return found;
  }
-@@ -1111,7 +1255,9 @@
+@@ -1111,7 +1288,9 @@
      }
      std::sort(targets.begin(), targets.end());
      targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
@@ -294,7 +355,7 @@
      return targets;
  }
  
-@@ -1178,7 +1324,57 @@
+@@ -1178,9 +1357,92 @@
              built.timing.link, built.generated.code, built.files);
          remember(request.name, request.base, request.image, mine, true);
          }
@@ -317,7 +378,7 @@
 +        for (const State::ProgramLibrary &l : g->program_libraries)
 +            for (const std::uint32_t e : l.entries) count += e - g->segments[k].first < g->segments[k].second;
 +        if (count > best_count) best = k, best_count = count;
-     }
++    }
 +    if (best == g->segments.size()) {
 +        g->merge_next = g->program_libraries.size() + g->merge_at;
 +        return;
@@ -337,7 +398,7 @@
 +        if (std::any_of(l.entries.begin(), l.entries.end(), [&](std::uint32_t e) { return e - base >= size; })) continue;
 +        job->replaces.push_back(l.path);
 +        job->entries.insert(job->entries.end(), l.entries.begin(), l.entries.end());
-+    }
+     }
 +    std::size_t fresh_here = 0;
 +    for (const State::ProgramLibrary &l : g->program_libraries)
 +        fresh_here += !l.merged && std::find(job->replaces.begin(), job->replaces.end(), l.path) != job->replaces.end();
@@ -351,8 +412,43 @@
 +    enqueue(job);
  }
  
++// PS2_LIVE_SIGN_LATER: the build of a stop goes to the background worker and the interpreter runs the code meanwhile. A stop in the same
++// image as a build that has not started yet joins it, so that stops that come one after another make one library, not one each.
++void queue_miss(std::uint32_t pc, recomp::LiveRequest request, bool region, bool flat, bool quick) {
++    const auto join = [](std::vector<std::uint32_t> &to, const std::vector<std::uint32_t> &from) {
++        to.insert(to.end(), from.begin(), from.end());
++        std::sort(to.begin(), to.end());
++        to.erase(std::unique(to.begin(), to.end()), to.end());
++    };
++    {
++        std::lock_guard lock(g->mutex);
++        for (const std::shared_ptr<BgJob> &j : g->queue)
++            if (j->miss && j->base == request.base && j->name == request.name && j->request.focused == request.focused && j->request.image == request.image) {
++                join(j->request.entries, request.entries);
++                join(j->request.candidates, request.candidates);
++                join(j->request.served, request.served);
++                ++j->stops;
++                if (g->verbose) say("the stop at 0x%08X joins the build queued for 0x%08X (%zu stops)", pc, j->pc, j->stops);
++                return;
++            }
++    }
++    auto job = std::make_shared<BgJob>();
++    job->miss = true;
++    job->base = request.base;
++    job->name = request.name;
++    job->frame = ps2::frame_count();
++    job->quick = quick;
++    job->region = region;
++    job->flat = flat;
++    job->pc = pc;
++    job->request = std::move(request);
++    enqueue(job);
++}
++
  bool translate_missing(std::uint32_t pc) {
-@@ -1190,6 +1386,9 @@
+     if (!g || !g->ready || g->failed.count(pc)) return false;
+     const auto began = Clock::now();
+@@ -1190,6 +1452,9 @@
          Waiting() { ++g->priority_work; }
          ~Waiting() { --g->priority_work; }
      } waiting;
@@ -362,7 +458,25 @@
  
      // A window that settled earlier may have been built in the background by now: take it in, and the game goes on without a pause.
      if (g->done_count.load()) {
-@@ -1301,6 +1500,13 @@
+@@ -1292,6 +1557,17 @@
+         return false;
+     };
+ 
++    if (sign_later() && ps2::os::env("PS2_LIVE_SIGN_LATER_WAIT") != "1") {   // =1: the game waits for each build, as before
++        // The library could not load anyway until a computer signs it: the game does not wait for the build. All the request names counts
++        // as taken from now on (served_calls, pointers_into), so the stops that follow do not ask for it again.
++        g->failed.insert(pc);
++        for (const std::uint32_t entry : request.entries) g->failed.insert(entry);
++        for (const std::uint32_t candidate : request.candidates) g->failed.insert(candidate);
++        if (!request.focused) g->whole.insert(name);   // later misses in this window translate only what they reach
++        say("building it in the background (PS2_LIVE_SIGN_LATER): the interpreter runs this code for now");
++        queue_miss(pc, std::move(request), region, flat, quick);
++        return false;
++    }
+     const Built built = while_pumping([&] { return build_library(request, "0x" + lb::hex(pc, 8), false, nullptr, nullptr, quick); });
+     if (!built.ok) {
+         if (!built.why.empty()) say("%s", built.why.c_str());
+@@ -1301,6 +1577,13 @@
      const auto load_began = Clock::now();
      if (!load_library(built.library, modules, quick ? 0 : 1)) {
          say("the library made just now does not load (%s)", ps2::os::utf8(built.library.filename()).c_str());

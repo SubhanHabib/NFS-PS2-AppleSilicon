@@ -100,9 +100,12 @@ final class SimulatorDrive {
         if 2450..<2480 ~= n { stick=74 }
         if 2500..<2530 ~= n { stick=185 }
         if 2550..<2585 ~= n { pad=0x8000 }
-        if sequence.isEmpty && n>=2600, let pixels=image {
-            drive_road(&driver,pixels,Int32(w),Int32(h),n)
-            pad=driver.buttons; stick=driver.stick
+        if sequence.isEmpty && n>=2600 {
+            driveLock.lock()
+            // With deferred readback (a device) there are no pixels here: the copy queue steers in copied().
+            if let pixels=image { drive_road(&driver,pixels,Int32(w),Int32(h),n) } else { driveFromCopies=true }
+            if driver.initialized != 0 { pad=driver.buttons; stick=driver.stick }
+            driveLock.unlock()
         }
         if scenario=="save" || scenario=="reload" {
             pad=0;stick=128
@@ -160,8 +163,22 @@ final class SimulatorDrive {
     private let shotLock=NSLock()
     private var shotsLeft:[UInt64]=[]
     private var shotsReady=false
+    // The road driver reads the copied picture when video() had none, once per 4 fields as on the Mac.
+    private let driveLock=NSLock()
+    private var driveFromCopies=false
+    private var driveTick:UInt64=0
     func copied(_ n:UInt64,_ pixels:Data,_ w:UInt32,_ h:UInt32) {
-        guard active,!captureFrames.isEmpty else { return }
+        guard active else { return }
+        let tick=n & ~3
+        driveLock.lock()
+        if driveFromCopies && tick>driveTick && pixels.count>=Int(w)*Int(h)*4 {
+            driveTick=tick
+            pixels.withUnsafeBytes { raw in
+                drive_road(&driver,raw.bindMemory(to:UInt32.self).baseAddress!,Int32(w),Int32(h),tick)
+            }
+        }
+        driveLock.unlock()
+        guard !captureFrames.isEmpty else { return }
         shotLock.lock()
         if !shotsReady { shotsLeft=captureFrames.sorted(); shotsReady=true }
         guard let target=shotsLeft.first,n>=target else { shotLock.unlock(); return }

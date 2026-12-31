@@ -615,13 +615,27 @@ final class RetailOutput {
             hp2_thread_cpu(&text,Int32(text.count))
             let (gpu,draws)=DiscRenderer.gpuTime()
             if cpuTime>0 {
-                NSLog("PS2CPU t=%.1f %@ lowpower=%d display_gpu_ms=%.2f draws=%d repeats=%d scale=%d scaler=%d %@",now-benchStart,String(cString:text),ProcessInfo.processInfo.isLowPowerModeEnabled ? 1:0,
-                      draws>0 ? gpu*1000/Double(draws) : 0,draws,repeats,RetailOutput.activeScale,DiscRenderer.scaling ? 1:0,DiscRenderer.cadence())
+                NSLog("PS2CPU t=%.1f %@ lowpower=%d display_gpu_ms=%.2f draws=%d repeats=%d scale=%d scaler=%d %@ %@",now-benchStart,String(cString:text),ProcessInfo.processInfo.isLowPowerModeEnabled ? 1:0,
+                      draws>0 ? gpu*1000/Double(draws) : 0,draws,repeats,RetailOutput.activeScale,DiscRenderer.scaling ? 1:0,DiscRenderer.cadence(),
+                      Self.memoryText())
             }
             cpuTime=now; repeats=0
         }
     }
     func picture() -> GuestPicture? { videoLock.lock(); defer { videoLock.unlock() }; return latest }
+    // For PS2CPU: the memory the system charges this app (now and its peak) and, on iOS, what it may still use, in MB.
+    private static func memoryText() -> String {
+        var info=task_vm_info_data_t()
+        var count=mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size/MemoryLayout<integer_t>.size)
+        let ok=withUnsafeMutablePointer(to:&info) {
+            $0.withMemoryRebound(to:integer_t.self,capacity:Int(count)) { task_info(mach_task_self_,task_flavor_t(TASK_VM_INFO),$0,&count) }
+        }==KERN_SUCCESS
+        var text=ok ? String(format:"mem_mb=%.0f mem_peak_mb=%.0f",Double(info.phys_footprint)/1048576,Double(info.ledger_phys_footprint_peak)/1048576) : "mem_mb=?"
+        #if os(iOS) || os(tvOS)
+        text+=String(format:" mem_free_mb=%.0f",Double(os_proc_available_memory())/1048576)
+        #endif
+        return text
+    }
 }
 
 // Test switch NFS_PS2_PACE_LOG=1 (off by default; 24 Nov, for the 60 Hz late-picture question). One PS2PACE line

@@ -45,7 +45,9 @@ Only the front end is per console (each recompiler already writes C or C++). The
 Measured 31 Dec on the Mac (ondevice/compiler, clang 23 as a library in the process, target arm64-apple-ios17.0, -O1):
 - Most Wanted EE + VU, 278 files, 1.32 million lines: 176 s on one core, no failures, 38 MB of objects.
   IOP (0.36M lines) not timed yet.
-- Biggest file: 146 MB peak memory. Three or four compile threads fit in a phone's memory.
+- Biggest file: 146 MB peak memory.
+- One process, 3 compile threads (ondevice/compiler/LiveLibrary.cpp): 52 s for the same 278 files, 607 MB peak.
+  Needs DisableFree off: the driver's -disable-free otherwise leaks every file (1.9 GB peak).
 - Estimate for the device (not measured): an iPad M4 or iPhone 16 Pro core is close to a Mac core, so with 3 threads
   about 1 to 3 minutes per disc.
 

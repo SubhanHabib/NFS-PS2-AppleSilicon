@@ -59,6 +59,10 @@ bool compile_to_object(const std::string &source, const std::string &object, con
         clang::FrontendOptions &frontend = invocation->getFrontendOpts();
         frontend.ProgramAction = clang::frontend::EmitObj;
         frontend.OutputFile = object;
+        // The driver adds -disable-free (a compiler program exits right after, so it skips freeing): in the app that leaks
+        // every file's syntax tree and module, gigabytes over a disc.
+        frontend.DisableFree = false;
+        invocation->getCodeGenOpts().DisableFree = false;
         clang::CompilerInstance compiler(invocation);
         compiler.createVirtualFileSystem(files);
         compiler.createDiagnostics(new clang::TextDiagnosticPrinter(out, compiler.getDiagnosticOpts()), true);

@@ -22,7 +22,7 @@ One app for several Need for Speed games from the PS2. Each game's code is recom
 - **Works now:** Hot Pursuit 2 (USA), and Underground, Underground 2 and Most Wanted (Europe)
 - **Races, not fully checked:** Carbon Collector's Edition (USA), ProStreet and Undercover (Europe). They race on the iPad, but saves and longer play are not checked yet (see [Status](#status))
 - **Planned:** Apple TV 4K (2022 model and newer). Not built yet
-- **Not ready to install yet:** see [Install](#install)
+- **No download yet:** see [Install](#install)
 - **Game files are not included.** You choose your own copy of each game in the app. The app copies what it needs from it
 
 ## Pictures
@@ -43,10 +43,10 @@ The menus and touch controls are drawn on a Mac by the app's own code. The devic
 
 ## Install
 
-> [!WARNING]
-> **Not installable yet without a Mac.** There is no download yet. Today the game code is translated on a Mac when the app is built, so every build holds game code and can't be shared. We're moving that translation into the app, so it happens on your iPhone or iPad from your own disc. Until that works, the steps below won't work for you. Watch this repo for the first release.
+> [!NOTE]
+> **No download yet.** The first beta is being tested. Watch this repo for the release.
 
-When it is ready:
+No Mac, no Xcode and no JIT needed. Install the app, pick your own disc in the app, and play.
 
 1. Download `NFS-PS2.ipa` from the [Releases](https://github.com/username-promised-to-me-3000-years-ago/NFS-PS2-AppleSilicon/releases) page
 2. Install it with [SideStore](https://sidestore.io), [AltStore](https://altstore.io) or [Sideloadly](https://sideloadly.io)
@@ -200,6 +200,8 @@ See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) and [COMPATIBILITY.md](COMPATIBIL
 
 ## Legal
 
-Our code is under the MIT licence: see [LICENSE](LICENSE). The [pcsx2gs](pcsx2gs) folder holds code from PCSX2 and is under GPL 3 or later: see [pcsx2gs/LICENSE](pcsx2gs/LICENSE). The app uses that code by default, so a built app is covered by GPL 3 as a whole.
+The source code in this repository is under the MIT licence: see [LICENSE](LICENSE). It holds no game code. The [pcsx2gs](pcsx2gs) folder holds code from PCSX2 and is under GPL 3 or later: see [pcsx2gs/LICENSE](pcsx2gs/LICENSE). The app uses that code by default, so a built app is covered by GPL 3 as a whole.
 
-This project has no connection to Electronic Arts or Sony. It contains no game data and no BIOS. You need your own copy of each game. Third-party licenses are in the [Notices](Notices) folder.
+**What the download holds.** The `.ipa` contains the game's code, translated ahead of time into ARM code. That code is Electronic Arts' work: we don't own it and can't licence it, so the MIT licence does not cover the `.ipa`. The app holds no game art, sound, video or disc files. It plays only after you import your own copy of a supported disc, which it checks byte for byte.
+
+This project has no connection to Electronic Arts or Sony. The repository contains no game data and no BIOS. You need your own copy of each game. Third-party licenses are in the [Notices](Notices) folder.

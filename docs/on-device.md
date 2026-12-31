@@ -54,6 +54,9 @@ Measured 31 Dec on the Mac (ondevice/compiler, clang 23 as a library in the proc
   (`-include-pch prelude.pch -Xclang -fno-validate-pch -nostdinc++`). Only our own runtime headers ship in the app.
   Tested on the Mac: the same file gives byte-identical machine code; without the PCH it fails ('cstdint' not found).
   The PCH must come from the same clang version that is embedded.
+  Better variant (tested, same code): the PCH holds only the standard headers that ps2/*.hpp use (23 MB), and the app
+  ships empty files with those header names (`-isystem stubs`). Our own headers are then read fresh each time, so
+  macros such as PS2_LIVE_EE still work. The PCH flags must match the compile flags (-std, -O level): one PCH per level.
 
 Not measured: embedded clang + LLVM + lld adds very roughly 60 to 100 MB to the app.
 
@@ -65,6 +68,14 @@ vu_live.cpp, live_build.cpp): a library is not linked to the runner, it gets a t
 On the desktop it starts an external compiler. On iOS, live_build's job runner becomes: in-process clang (ondevice/compiler)
 -> in-process lld -> sign with the team certificate (PS3 thread, proven on the iPad 31 Dec: a team-signed dylib in Documents
 loads with dlopen, no JIT) -> dlopen.
+
+## What our iOS runtime lacks today
+
+retail/CMakeLists.txt builds only part of the upstream runtime. Missing for on-device: ee_live.cpp, vu_live.cpp,
+live_build.cpp, vu_micro.cpp (VU interpreter/JIT; we use Vector.cpp, which stops on an unknown program) and iop/cpu.cpp
+(IOP interpreter; our IOP.cpp runs only translated IOP code and stops on a miss). Bridge.cpp stubs
+ee::live::translate_missing. The clean app adds those units, drops the ${ee} ${vu} ${iop} lists, and wires live_build's
+compile_and_link and find_compiler to ondevice/.
 
 ## Steps
 

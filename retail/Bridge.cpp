@@ -91,7 +91,10 @@ static const NativeRevision revisions[] = {
     {"SLES_553.53",true,undercover_register_ee,undercover_register_vu,ps2::iop::undercover::hp2_iop_dispatch},
 #endif
 };
-#ifndef PS2_ONDEVICE_COMPILE  // on-device builds use the runtime's live translation (ee_live.cpp)
+#ifdef PS2_ONDEVICE_COMPILE
+#include "OnDeviceSetup.hpp"
+#include "ps2/ee_live.hpp"
+#else  // on-device builds use the runtime's live translation (ee_live.cpp)
 namespace ps2::ee::live {
 bool translate_missing(uint32_t) { ++coverage.eeMisses; return false; }
 void frame_tick() {}
@@ -535,6 +538,11 @@ int playSession(const uint8_t *elf,size_t size,const char *iso,const char *card,
         snprintf(detail,capacity,"Could not open the installed ISO or load its boot executable");
         options.on_vblank={}; ps2::set_audio_sink({}); return 2;
     }
+#ifdef PS2_ONDEVICE_COMPILE
+    // The game's code is translated from this disc while it runs (docs/on-device.md); once per run of the app (ee_live.cpp).
+    if (const std::string cache=ondevice::cache_for(serial ? serial : "game"); !cache.empty())
+        ps2::ee::live::start(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(elf),size),cache,"");
+#endif
     ps2::boot(entry,{std::string("cdrom0:\\")+serial+";1"});
     int result=ps2::run();
     if (threaded) {

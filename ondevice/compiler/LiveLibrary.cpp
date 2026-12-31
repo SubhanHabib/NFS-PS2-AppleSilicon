@@ -1,9 +1,16 @@
 #include "LiveLibrary.hpp"
 #include "InProcessCompiler.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <mutex>
 #include <thread>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#include <os/proc.h>
+#endif
 
 namespace ondevice {
 
@@ -79,8 +86,14 @@ bool build_library(const LibraryJob &job, LibraryTiming &timing, std::string &lo
         }
     };
     std::vector<std::thread> pool;
-    // Each compile is about 150 MB at most (Most Wanted's biggest file): the caller sizes `threads` by free memory.
-    for (std::size_t k = 1; k < std::max<std::size_t>(job.threads, 1); ++k) pool.emplace_back(worker);
+    std::size_t threads = std::max<std::size_t>(job.threads, 1);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // iOS ends an app that uses more than its share. One compile thread peaked at 330 MB (Most Wanted, live form, 3 threads: 972 MB):
+    // keep each thread 400 MB and leave half of what is free to the game.
+    const std::size_t room = os_proc_available_memory() / 2 / (400u << 20);
+    threads = std::clamp<std::size_t>(room, 1, threads);
+#endif
+    for (std::size_t k = 1; k < threads; ++k) pool.emplace_back(worker);
     worker();
     for (std::thread &th : pool) th.join();
     timing.compile = since(t);

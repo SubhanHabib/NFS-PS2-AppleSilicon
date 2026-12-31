@@ -41,7 +41,7 @@ set(ondevice_sources
     "${rt}/src/ee_live.cpp"
     "${od_upstream}/recomp/eerecomp_gen.cpp" "${od_upstream}/recomp/codegen.cpp" "${od_upstream}/recomp/analysis.cpp"
     "${od_upstream}/recomp/elf.cpp" "${od_upstream}/recomp/snr2.cpp"
-    "${od}/compiler/InProcessCompiler.cpp" "${od}/compiler/LiveLibrary.cpp" "${od}/compiler/Linker.cpp"
+    "${od}/compiler/InProcessCompiler.cpp" "${od}/compiler/LiveLibrary.cpp" "${od}/compiler/Linker.cpp" "${od}/OnDeviceSetup.cpp"
     ${od_headers})
 set(ondevice_include_dirs "${rt}/src" "${od_upstream}/recomp" "${od}")  # LLVM headers: compiler sources only (retail/CMakeLists.txt)
 set(ondevice_definitions PS2_ONDEVICE_COMPILE=1)

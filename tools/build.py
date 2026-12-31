@@ -181,7 +181,7 @@ def spec(work, baseline, hp2=False, sdk=None, modules=(), clean=False):
                                   GENERATE_INFOPLIST_FILE='YES',TEST_TARGET_NAME='Mobile',SWIFT_VERSION='5.0')))
     schemes = {name:dict(build=dict(targets={name:'all'})) for name in ['Mobile','Desktop'] + (['TV'] if tv else [])}
     schemes['Mobile']['test'] = dict(targets=['PickerTests'])
-    config = dict(name='NFSPS2',options=dict(deploymentTarget=dict(iOS='16.0',macOS='13.0',tvOS='27.1'),createIntermediateGroups=False),
+    config = dict(name='NFSPS2',options=dict(deploymentTarget=dict(iOS='17.0' if clean else '16.0',macOS='13.0',tvOS='27.1'),createIntermediateGroups=False),
                   targets=targets,schemes=schemes)
     config['packages'] = {'PSTouch-iOS': {'path': str(ROOT.parent/'PSTouch-iOS')}}
     path = project/'project.json'

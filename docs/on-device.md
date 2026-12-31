@@ -49,7 +49,22 @@ Measured 31 Dec on the Mac (ondevice/compiler, clang 23 as a library in the proc
 - Estimate for the device (not measured): an iPad M4 or iPhone 16 Pro core is close to a Mac core, so with 3 threads
   about 1 to 3 minutes per disc.
 
+- No Apple SDK on the device: a precompiled header made when the app is built (prelude including ps2/generated.hpp,
+  3.4 MB, `-Xclang -fno-pch-timestamp`) lets the device compile with an empty sysroot and empty resource dir
+  (`-include-pch prelude.pch -Xclang -fno-validate-pch -nostdinc++`). Only our own runtime headers ship in the app.
+  Tested on the Mac: the same file gives byte-identical machine code; without the PCH it fails ('cstdint' not found).
+  The PCH must come from the same clang version that is embedded.
+
 Not measured: embedded clang + LLVM + lld adds very roughly 60 to 100 MB to the app.
+
+## Already upstream
+
+The upstream runtime already builds game code as loadable libraries while the game runs (runtime/src/ee_live.cpp,
+vu_live.cpp, live_build.cpp): a library is not linked to the runner, it gets a table of runner functions at load
+(ps2/ee_live_abi.hpp), libraries are cached by stamp, a quick -O0 build comes first and a better one later in the background.
+On the desktop it starts an external compiler. On iOS, live_build's job runner becomes: in-process clang (ondevice/compiler)
+-> in-process lld -> sign with the team certificate (PS3 thread, proven on the iPad 31 Dec: a team-signed dylib in Documents
+loads with dlopen, no JIT) -> dlopen.
 
 ## Steps
 

@@ -466,6 +466,14 @@ int playSession(const uint8_t *elf,size_t size,const char *iso,const char *card,
     if (!game && serial) { other={serial,std::strncmp(serial,"SLES",4)==0 || std::strncmp(serial,"SCES",4)==0,nullptr,nullptr,nullptr}; game=&other; }
 #endif
     if (!game) { snprintf(detail,capacity,"Missing native revision."); return 2; }
+#ifdef PS2_ONDEVICE_COMPILE
+    // ee_live translates the code of one disc per run of the app (it starts once): another disc needs the app started again.
+    static std::string translating;
+    if (!translating.empty() && translating!=(serial ? serial : "game")) {
+        snprintf(detail,capacity,"To play another game, close the app and open it again.");
+        return 2;
+    }
+#endif
 #ifdef NFS_PCSX2GS
     pcsx2gs_set_serial(serial);  // PS2_GS=pcsx2: the GameIndex fixes for this game
 #endif
@@ -564,6 +572,7 @@ int playSession(const uint8_t *elf,size_t size,const char *iso,const char *card,
     // Three folders: ee and vu hold the libraries (each live translator removes files of its own kind that it did not make, so
     // they cannot share one), game the entry points and window images found while playing (read again by later translations).
     if (const std::string cache=ondevice::cache_for(serial ? serial : "game"); !cache.empty()) {
+        translating=serial ? serial : "game";
         std::error_code error;
         for (const char *sub:{"/ee","/vu","/game"}) std::filesystem::create_directories(cache+sub,error);
         ps2::ee::live::start(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(elf),size),cache+"/ee",cache+"/game");

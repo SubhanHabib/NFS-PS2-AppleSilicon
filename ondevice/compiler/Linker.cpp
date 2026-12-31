@@ -75,7 +75,10 @@ bool link_dylib(const std::vector<std::string> &objects, const std::string &libr
         }
     }
     std::vector<std::string> words = {"ld64.lld", "-dylib", "-arch", "arm64", "-platform_version", platform, version, version,
-                                      "-install_name", "@rpath/" + name, "-o", library, stub};
+                                      "-install_name", "@rpath/" + name, "-o", library, stub,
+                                      // lld signs ad hoc by default only for macOS. The signature leaves room for LC_CODE_SIGNATURE at
+                                      // the end of __LINKEDIT, which the app's signer (PSTouchCodeSign) replaces with the player's.
+                                      "-adhoc_codesign"};
     words.insert(words.end(), objects.begin(), objects.end());
     std::vector<const char *> argv;
     for (const std::string &w : words) argv.push_back(w.c_str());

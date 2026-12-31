@@ -89,12 +89,28 @@ With `-DPS2_ONDEVICE_COMPILE=ON -DONDEVICE_LLVM_DIR=<iOS clang/lld/LLVM install>
 - All of it compiles for iOS arm64. Nothing is linked or run on a device: that needs clang, lld and LLVM built for iOS
   (ondevice/build-llvm-ios.sh, needs the llvm-project source).
 
-## Still missing for a clean app
+## The clean app (no game code)
 
-retail/CMakeLists.txt still builds the translated game code (${ee} ${vu} ${iop}, Modules.cmake) and Bridge.cpp's
-per-game table. The clean app drops those and adds vu_live.cpp / vu_micro.cpp (vector units; we use Vector.cpp, which
-stops on an unknown program) and iop/cpu.cpp (IOP interpreter; our IOP.cpp runs only translated IOP code and stops on
-a miss).
+- `-DPS2_NO_GAME_CODE=ON` (retail/CMakeLists.txt, needs PS2_ONDEVICE_COMPILE) leaves out all translated game code
+  (${ee} ${vu} ${iop}, Modules.cmake, VU1Fast, EEFast) and builds the runtime's own vu_micro.cpp / vu_live.cpp (vector
+  programs compiled as the game uses them, interpreted until then) and iop/cpu.cpp (IOP interpreter). Bridge.cpp keeps
+  only each known disc's serial and video standard. Checked: it builds for iOS arm64 and the archive needs no game symbol.
+- The main processor's code: the first miss, at the entry point, translates the whole boot program in one build (as the
+  Mac tools do), later misses build small libraries. All are kept, keyed by the program's stamp, in
+  Application Support/NFS PS2 Recomps/Translated/<serial>/{ee,vu} (excluded from backups).
+- `tools/build.py <private> --no-game-code` makes NFS-PS2-clean-unsigned.ipa (bundle id org.nfsrecomp.ps2.clean, beside
+  the beta app) from retail/clean-iphoneos: it links clang, lld and LLVM, ships <private>/OnDevice (make-headers.sh) as the
+  app's OnDevice folder, and lists every NFS disc as playable. apple/OnDevice.swift calls `ps2_ondevice_setup` and sets the
+  signer before the first session.
+- Signing: PSTouch-iOS's PSTouchCodeSign (`ps2_ondevice_set_signer(nfs_codesign_sign_path)`). The player imports their .p12
+  once on PSTouch-iOS's shared "Signing certificate" screen; lld links with `-adhoc_codesign` so the signer has an
+  LC_CODE_SIGNATURE at the end of __LINKEDIT to replace.
+- Compiles run on threads with 8 MB stacks (the live translators' own threads have 512 KB), as many as
+  os_proc_available_memory allows at 400 MB each.
+- Two precompiled headers: std-O0.pch, and std-O1.pch for every optimising level (an -O3 compile with it gives the same
+  code as one without).
+- Limits: ee_live starts once per process (a second game needs an app restart); the first session waits for the whole
+  boot program's translation; nothing has run on a device yet.
 
 ## Steps
 

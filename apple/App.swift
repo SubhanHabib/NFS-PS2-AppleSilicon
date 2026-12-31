@@ -136,6 +136,10 @@ final class Player: ObservableObject {
                 await withCheckedContinuation { (done:CheckedContinuation<String,Never>) in
                     let thread=Thread {
                         let readSectors: HP2Read = readDiscSectors
+                        #if PS2_ONDEVICE
+                        // No game code in this app: the runtime translates the disc's code and keeps the result here.
+                        OnDevice.setUp()
+                        #endif
                         var detail=[CChar](repeating:0,count:320)
                         #if !targetEnvironment(simulator)
                         hp2_defer_display(1)

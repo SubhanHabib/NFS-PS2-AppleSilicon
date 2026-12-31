@@ -15,6 +15,11 @@ typedef size_t (*HP2Read)(void *ctx,uint64_t offset,void *out,size_t length);
 int hp2_play_reader(const uint8_t *elf,size_t size,const char *iso,const char *card,
                     uint64_t limit,HP2Video video,HP2Sound sound,char *detail,size_t capacity,
                     uint64_t imageBytes,void *ctx,HP2Read read,const char *serial);
+// On-device translation (docs/on-device.md, builds with PS2_ONDEVICE_COMPILE): resources is the folder of the compiler's
+// header files (ondevice/make-headers.sh), cache a folder that survives restarts, for the translated libraries. Call it before
+// hp2_play_reader. sign signs a library with the player's certificate (0: signed): iOS loads only signed code.
+void ps2_ondevice_setup(const char *resources,const char *cache);
+void ps2_ondevice_set_signer(int (*sign)(const char *dylib,char *error,unsigned long error_size));
 void hp2_input(uint16_t buttons,uint8_t steering);
 void hp2_controller_input(uint16_t buttons,uint8_t lx,uint8_t ly,uint8_t rx,uint8_t ry);
 void hp2_touch_input(uint16_t buttons,uint8_t lx,uint8_t ly,uint8_t rx,uint8_t ry);

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <pthread.h>
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
@@ -18,6 +19,24 @@ namespace {
 
 std::mutex g_mutex;
 Toolchain g_toolchain;
+
+// clang recurses deeply (templates, long functions); threads made by std::thread and the live translators' workers get
+// 512 KB of stack on Apple systems, so every compile runs on a thread of its own with the 8 MB a main thread has.
+void run_on_big_stacks(std::size_t count, const std::function<void()> &work) {
+    std::vector<pthread_t> threads;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 8u << 20);
+    for (std::size_t k = 0; k < count; ++k) {
+        pthread_t th;
+        if (pthread_create(&th, &attr, [](void *arg) -> void * { (*static_cast<const std::function<void()> *>(arg))(); return nullptr; },
+                           const_cast<std::function<void()> *>(&work)) == 0)
+            threads.push_back(th);
+    }
+    pthread_attr_destroy(&attr);
+    if (threads.empty()) work();   // no thread could be made: compile here, on whatever stack this is
+    for (pthread_t th : threads) pthread_join(th, nullptr);
+}
 bool g_set = false;
 
 double since(std::chrono::steady_clock::time_point t) {
@@ -85,7 +104,6 @@ bool build_library(const LibraryJob &job, LibraryTiming &timing, std::string &lo
             }
         }
     };
-    std::vector<std::thread> pool;
     std::size_t threads = std::max<std::size_t>(job.threads, 1);
 #if defined(__APPLE__) && TARGET_OS_IPHONE
     // iOS ends an app that uses more than its share. One compile thread peaked at 330 MB (Most Wanted, live form, 3 threads: 972 MB):
@@ -93,9 +111,7 @@ bool build_library(const LibraryJob &job, LibraryTiming &timing, std::string &lo
     const std::size_t room = os_proc_available_memory() / 2 / (400u << 20);
     threads = std::clamp<std::size_t>(room, 1, threads);
 #endif
-    for (std::size_t k = 1; k < threads; ++k) pool.emplace_back(worker);
-    worker();
-    for (std::thread &th : pool) th.join();
+    run_on_big_stacks(threads, worker);
     timing.compile = since(t);
     if (failed.load() || (job.cancel && job.cancel->load())) return false;
 

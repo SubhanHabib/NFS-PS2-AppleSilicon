@@ -28,7 +28,7 @@ def make_icon(path, original):
         run('iconutil','-c','icns','-o',path,icons)
 
 
-def spec(work, baseline, hp2=False, sdk=None, modules=()):
+def spec(work, baseline, hp2=False, sdk=None, modules=(), clean=False):
     fixture = work/'fixture'
     include = work/'upstream/native/runtime/include'
     project = work/('baseline-project' if baseline else 'project')
@@ -50,7 +50,7 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
     else:
         catalog=project/'catalog.json'
         entries=json.loads((fixture/'catalog.json').read_text())
-        entries.extend(pal_catalog(work,modules))
+        entries.extend(pal_catalog(work,LINKED if clean else modules))  # clean: every disc plays, its code translated on the device
         if hp2:
             inventory=json.loads((work/'retail/inventory.json').read_text())
             if inventory['bootSHA256']!='7335b8ed479481082c648958f4b5be4da65b74d042d0ab2f5237df801eafacc2':
@@ -76,10 +76,11 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
     pcsx2_shaders = {}
     # Apple TV (tvOS): only when building for it, so the iOS and Mac projects stay exactly as they were.
     tv = (sdk or '').startswith('appletv')
-    platforms = ['macosx', 'iphonesimulator', 'iphoneos'] + ([sdk] if tv else [])
+    platforms = ['iphoneos'] if clean else ['macosx', 'iphonesimulator', 'iphoneos'] + ([sdk] if tv else [])
+    kind = 'clean-' if clean else 'combined-' if modules else 'strict-'
     if hp2:
         for platform in platforms:
-            cache = work/'retail'/(('combined-' if modules else 'strict-')+platform)/'CMakeCache.txt'
+            cache = work/'retail'/(kind+platform)/'CMakeCache.txt'
             if cache.exists():
                 backend = next((line.partition('=')[2] for line in cache.read_text().splitlines()
                                 if line.startswith('NFS_WGPU:PATH=')), '')
@@ -101,7 +102,20 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
                           '\n*** Turn it on with tools/eefast.py (needs retail/pgo), then rebuild the runtime. tools/package.py will refuse this app.\n'
                           + '*'*100, flush=True)
         settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS']='$(inherited) HP2_NATIVE'
-        archives=[work/'retail'/(('combined-' if modules else 'strict-')+platform)/'libhp2native.a'
+        if clean:
+            # No game code (retail PS2_NO_GAME_CODE, docs/on-device.md): clang, lld and LLVM go into the app, with the header files
+            # the in-app compiler uses (ondevice/make-headers.sh) in an OnDevice folder of the bundle.
+            cache = work/'retail/clean-iphoneos/CMakeCache.txt'
+            lines = cache.read_text().splitlines()
+            if 'PS2_NO_GAME_CODE:BOOL=ON' not in lines: raise ValueError(str(cache)+' is not a PS2_NO_GAME_CODE build')
+            llvm = Path(next(line.partition('=')[2] for line in lines if line.startswith('ONDEVICE_LLVM_DIR:PATH=')))
+            libs = sorted(str(p) for pattern in ('libclang*.a','liblld*.a','libLLVM*.a') for p in (llvm/'lib').glob(pattern))
+            if not libs: raise ValueError('No clang/lld/LLVM libraries in '+str(llvm))
+            key = 'OTHER_LDFLAGS[sdk=iphoneos*]'
+            settings[key] = settings.get(key, ['$(inherited)']) + libs + ['-lz']
+            settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] += ' PS2_ONDEVICE'
+            settings['PRODUCT_BUNDLE_IDENTIFIER'] = 'org.nfsrecomp.ps2.clean'   # beside the beta app, not over it
+        archives=[work/'retail'/(kind+platform)/'libhp2native.a'
                   for platform in platforms]
         if modules and len(modules)<3:
             if sdk != 'iphoneos': raise ValueError('Partial catalogs are used for device size measurements')
@@ -134,6 +148,10 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
         resources = []
         shaders = pcsx2_shaders.get({'macOS':'macosx','iOS':'iphoneos'}.get(platform, sdk))
         if shaders and shaders.exists(): resources.append(source(shaders,buildPhase='resources'))
+        if clean and platform == 'iOS':
+            headers = work/'OnDevice'   # a folder reference: the bundle gets a folder of this name (apple/OnDevice.swift)
+            if not (headers/'std-O1.pch').exists(): raise ValueError('Run ondevice/make-headers.sh into '+str(headers))
+            resources.append(dict(path=str(headers), type='folder', buildPhase='resources'))
         # PCSX2's pipeline keys seen in earlier runs: made ahead at start, so no draw waits for a shader compile.
         keys = ROOT/'pcsx2gs/pipelines'/{'macOS':'mac','iOS':'ios'}.get(platform, 'tvos')/'pcsx2gs-pipelines.txt'
         if shaders and shaders.exists() and keys.exists(): resources.append(source(keys,buildPhase='resources'))
@@ -150,6 +168,8 @@ def spec(work, baseline, hp2=False, sdk=None, modules=()):
             if platform == 'iOS': resources.append(source(assets))  # tvOS needs a layered icon set; none yet
             if hp2:
                 dependencies.extend(dict(package='PSTouch-iOS', product=p) for p in ['PSTouchUI','PSTouchCore'])
+            if clean and platform == 'iOS':
+                dependencies.append(dict(package='PSTouch-iOS', product='PSTouchCodeSign'))  # signs translated code with the player's certificate
         targets[name] = dict(type='application',platform=platform,sources=common+resources,
                              dependencies=dependencies,
                              info=dict(path=f'{name}.plist',properties=info),settings=dict(base=dict(settings,
@@ -188,8 +208,8 @@ def archive(bundle, dest):
         os.replace(ipa,dest)
 
 
-def build(work, sdk, baseline, hp2=False, modules=()):
-    project = spec(work, baseline, hp2, sdk, modules)
+def build(work, sdk, baseline, hp2=False, modules=(), clean=False):
+    project = spec(work, baseline, hp2, sdk, modules, clean)
     platform = {'iphoneos':'iOS','iphonesimulator':'iOS Simulator','macosx':'macOS','appletvos':'tvOS','appletvsimulator':'tvOS Simulator'}[sdk]
     scheme = 'Desktop' if sdk=='macosx' else 'TV' if sdk.startswith('appletv') else 'Mobile'
     dd = project/'DerivedData'
@@ -203,7 +223,7 @@ def build(work, sdk, baseline, hp2=False, modules=()):
     out = work/('baseline-products' if baseline else 'products')
     out.mkdir(exist_ok=True)
     if sdk in ('iphoneos','appletvos'):
-        archive(bundle,out/('NFS-PS2-unsigned.ipa' if sdk=='iphoneos' else 'NFS-PS2-tvOS-unsigned.ipa'))
+        archive(bundle,out/('NFS-PS2-clean-unsigned.ipa' if clean else 'NFS-PS2-unsigned.ipa' if sdk=='iphoneos' else 'NFS-PS2-tvOS-unsigned.ipa'))
     else:
         dest = out/sdk/'NFSPS2.app'
         dest.parent.mkdir(exist_ok=True)
@@ -220,7 +240,11 @@ if __name__=='__main__':
     p.add_argument('--hp2',action='store_true',help='Link the private prebuilt US HP2 module')
     p.add_argument('--pal',action='store_true',help='Link the verified PAL startup previews and USA HP2')
     p.add_argument('--baseline',action='store_true',help='Measure shared launcher with no linked guest revision')
+    p.add_argument('--no-game-code',action='store_true',help='iPhone/iPad app with no game code: translates it from the disc (retail/clean-iphoneos)')
     args=p.parse_args()
     if args.baseline and (args.hp2 or args.pal): p.error('--hp2 and --baseline select different packages')
+    if args.no_game_code:
+        build(args.private_directory,'iphoneos',False,True,(),True)
+        raise SystemExit
     for sdk in (['iphoneos','iphonesimulator','macosx'] if args.sdk=='all' else [args.sdk]):
         build(args.private_directory,sdk,args.baseline,args.hp2 or args.pal,LINKED if args.pal else ())

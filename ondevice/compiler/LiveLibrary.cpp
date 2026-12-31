@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <mutex>
 #include <thread>
 #include <pthread.h>
@@ -10,6 +11,7 @@
 #include <TargetConditionals.h>
 #endif
 #if defined(__APPLE__) && TARGET_OS_IPHONE
+#include <mach/mach.h>
 #include <os/proc.h>
 #endif
 
@@ -124,6 +126,16 @@ bool build_library(const LibraryJob &job, LibraryTiming &timing, std::string &lo
         if (!tc.sign(job.library, log)) return false;
         timing.sign = since(t);
     }
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // One line per library on stderr (a devicectl --console launch shows it): what translation costs on the device.
+    task_vm_info_data_t vm{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    const bool have = task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vm), &count) == KERN_SUCCESS;
+    std::fprintf(stderr, "[ondevice] %s: %zu files on %zu threads, compile %.1f s, link %.1f s, sign %.1f s; memory %.0f MB, peak %.0f MB, "
+                         "%.0f MB free\n", job.library.substr(job.library.find_last_of('/') + 1).c_str(), job.sources.size(), threads, timing.compile, timing.link,
+                 timing.sign, have ? vm.phys_footprint / 1048576.0 : 0.0, have ? vm.ledger_phys_footprint_peak / 1048576.0 : 0.0,
+                 os_proc_available_memory() / 1048576.0);
+#endif
     return true;
 }
 

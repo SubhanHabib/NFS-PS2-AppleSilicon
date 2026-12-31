@@ -31,7 +31,7 @@ def make_icon(path, original):
 def spec(work, baseline, hp2=False, sdk=None, modules=(), clean=False):
     fixture = work/'fixture'
     include = work/'upstream/native/runtime/include'
-    project = work/('baseline-project' if baseline else 'project')
+    project = work/('baseline-project' if baseline else 'clean-project' if clean else 'project')  # clean: its own project and DerivedData
     project.mkdir(parents=True,exist_ok=True)
     assets=project/'Assets.xcassets'
     shutil.copytree(ROOT/'apple/Assets.xcassets',assets,dirs_exist_ok=True)
@@ -170,6 +170,7 @@ def spec(work, baseline, hp2=False, sdk=None, modules=(), clean=False):
                 dependencies.extend(dict(package='PSTouch-iOS', product=p) for p in ['PSTouchUI','PSTouchCore'])
             if clean and platform == 'iOS':
                 dependencies.append(dict(package='PSTouch-iOS', product='PSTouchCodeSign'))  # signs translated code with the player's certificate
+                dependencies.append(dict(package='PSTouch-iOS', product='PSTouchCodeSignUI'))  # the shared Signing certificate screen
         targets[name] = dict(type='application',platform=platform,sources=common+resources,
                              dependencies=dependencies,
                              info=dict(path=f'{name}.plist',properties=info),settings=dict(base=dict(settings,
@@ -217,6 +218,7 @@ def build(work, sdk, baseline, hp2=False, modules=(), clean=False):
            '-configuration','Release','-sdk',sdk,'-destination','generic/platform='+platform]
     if sdk in ('iphoneos','appletvos'):
         cmd.append('CODE_SIGNING_ALLOWED=NO')
+    if os.environ.get('NFS_BUILD_JOBS'): cmd += ['-jobs',os.environ['NFS_BUILD_JOBS']]  # share the machine with other builds
     run(*cmd,'build')
     products = dd/'Build/Products'/('Release' if sdk=='macosx' else 'Release-'+sdk)
     bundle = products/'NFSPS2.app'

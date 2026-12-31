@@ -8,6 +8,9 @@ import PSTouchSavesUI
 #if (os(iOS) || os(tvOS)) && HP2_NATIVE
 import PSTouchUI
 #endif
+#if PS2_ONDEVICE
+import PSTouchCodeSignUI
+#endif
 import UniformTypeIdentifiers
 
 private func readDiscSectors(_ context:UnsafeMutableRawPointer?,_ offset:UInt64,_ out:UnsafeMutableRawPointer?,_ length:Int) -> Int {
@@ -104,6 +107,13 @@ final class Player: ObservableObject {
         #if HP2_NATIVE
         if disc.id != "sdk-fixture" && disc.importOnly != true {
             guard !retailRunning else { throw DiscError("The previous session is closing.") }
+            #if PS2_ONDEVICE
+            // The game's code is made on this device and has to be signed with the player's certificate, or iOS will not run it.
+            guard PSTouchSigningCertificate.canSign else {
+                PSTouchSigningCertificate.present(from: nil) { _ in }
+                throw DiscError("This app makes the game's code on your device and signs it with your certificate. Add it under Signing certificate, then start the game again.")
+            }
+            #endif
             let iso=await library.imageURL(disc)
             // Maintainer test (Build 24): NFS_PS2_TEST_CARD=new with NFS_PS2_TEST_DRIVE=1 boots with a new, empty memory card in the
             // app's temporary folder (a new name each start; iOS clears that folder itself), so a cold boot on a device follows the
@@ -337,6 +347,12 @@ struct LibraryView: View {
         // Picture settings, 60 Hz, performance stats and touch controls; the game menu shows the same list.
         rows += LauncherItem.settings(title: nil, inGame: false)
         if let row = LauncherItem.syncSavesFolder { rows.append(row) }  // saves on other devices
+        #if PS2_ONDEVICE
+        rows.append(LauncherItem("signing-certificate", "Signing certificate", detail: PSTouchSigningCertificate.statusText,
+                                 icon: "checkmark.seal", group: "System") {
+            PSTouchSigningCertificate.present(from: nil) { _ in Task { await player.refresh() } }
+        })
+        #endif
         #elseif HP2_NATIVE
         rows.append(LauncherItem("scale", "Render resolution", detail: RetailOutput.renderName(scale)
                                  + (RetailOutput.activeScale > 0 && RetailOutput.activeScale != scale ? " · after the app restarts" : ""),

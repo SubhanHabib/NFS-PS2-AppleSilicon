@@ -12,7 +12,8 @@
   <a href="#playing">Playing</a> ·
   <a href="#status">Status</a> ·
   <a href="#performance">Performance</a> ·
-  <a href="#build-it-yourself">Build it yourself</a>
+  <a href="#build-it-yourself">Build it yourself</a> ·
+  <a href="#credits">Credits</a>
 </p>
 
 ## What is this?
@@ -198,10 +199,19 @@ Frames a second in a race, with MetalFX Spatial. Europe discs run at 60 with the
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) and [COMPATIBILITY.md](COMPATIBILITY.md).
 
-## Legal
+## Credits
 
-The source code in this repository is under the MIT licence: see [LICENSE](LICENSE). It holds no game code. The [pcsx2gs](pcsx2gs) folder holds code from PCSX2 and is under GPL 3 or later: see [pcsx2gs/LICENSE](pcsx2gs/LICENSE). The app uses that code by default, so a built app is covered by GPL 3 as a whole.
+Also uses:
 
-**What the download holds.** The `.ipa` contains the game's code, translated ahead of time into ARM code. That code is Electronic Arts' work: we don't own it and can't licence it, so the MIT licence does not cover the `.ipa`. The app holds no game art, sound, video or disc files. It plays only after you import your own copy of a supported disc, which it checks byte for byte.
+- [ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp), the PS2 static recompiler, and the HP2 patches, by Samir Nuri
+- [nfshp2-recomp](https://github.com/gabegm/nfshp2-recomp), Hot Pursuit 2 recompilation work
+- [PCSX2](https://github.com/PCSX2/pcsx2), its GS renderer (v2.8.2) draws the PS2's graphics chip
+- [wgpu-native](https://github.com/gfx-rs/wgpu-native)
+- [ps2sdk](https://github.com/ps2dev/ps2sdk)
+- [PSTouch-iOS](https://github.com/SubhanHabib/PSTouch-iOS), the shared menus and touch controls
 
-This project has no connection to Electronic Arts or Sony. The repository contains no game data and no BIOS. You need your own copy of each game. Third-party licenses are in the [Notices](Notices) folder.
+**Licences:** our source code is MIT ([LICENSE](LICENSE)). The [pcsx2gs](pcsx2gs) folder is PCSX2 code under GPL 3 or later ([pcsx2gs/LICENSE](pcsx2gs/LICENSE)), and the app uses it by default, so the app as a whole is GPL 3. Third-party notices: the [Notices](Notices) folder.
+
+**No game files are included.** You need your own copy of each game. The app asks for it and checks it before it plays.
+
+This is an unofficial fan project. It isn't affiliated with or endorsed by Electronic Arts or Sony Interactive Entertainment. Need for Speed and all other trademarks belong to their owners.

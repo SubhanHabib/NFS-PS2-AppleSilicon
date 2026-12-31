@@ -105,6 +105,7 @@ static const NativeRevision revisions[] = {
 #include "OnDeviceSetup.hpp"
 #include "ps2/ee_live.hpp"
 #include "ps2/vu_live.hpp"
+#include "VuAhead.hpp"
 #include <filesystem>
 #else  // on-device builds use the runtime's live translation (ee_live.cpp)
 namespace ps2::ee::live {
@@ -578,6 +579,8 @@ int playSession(const uint8_t *elf,size_t size,const char *iso,const char *card,
         ps2::ee::live::start(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(elf),size),cache+"/ee",cache+"/game");
 #ifdef PS2_NO_GAME_CODE
         ps2::vu::live::start(cache+"/vu");  // vector programs: interpreted until their library is made in the background
+        // and the ones the boot executable's microcode can start, compiled from now on rather than when a race first needs them
+        vuahead::queue(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(elf),size));  // a few milliseconds
 #endif
     }
 #endif

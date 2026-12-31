@@ -1,0 +1,354 @@
+--- a/runtime/src/ee_live.cpp
++++ b/runtime/src/ee_live.cpp
+@@ -77,6 +77,8 @@
+     bool sparse = false;                  // a loaded program (not a window): checked by the first words of its functions
+     std::vector<std::uint32_t> candidates;   // pointers into the image that were found in memory when the quick library was made
+     std::vector<std::uint32_t> entries;      // the entry points the quick library was made from
++    bool merge = false;                   // the program's own code as one library, in place of the libraries in `replaces` (maybe_merge)
++    std::vector<fs::path> replaces;
+     // Filled in by the worker before the state turns kBuilt or kFailed.
+     fs::path library;
+     std::string error;
+@@ -124,6 +126,20 @@
+     std::vector<std::uint32_t> main_entries;
+     bool analysed = false;
+     std::size_t libraries = 0;            // loaded from the cache or made in this run
++    // An app with no translated code in it (docs/on-device.md) translates the program's own code one stop at a time: each stop is a library
++    // of its own, and a few hundred of them hold the same functions many times over (HP2: 603 libraries, 532 MB). maybe_merge makes them
++    // again as one library in the background, and the next start loads that one in their place.
++    struct ProgramLibrary {
++        fs::path path;
++        std::vector<std::uint32_t> entries;   // the entry points its modules serve
++        bool merged = false;                  // a merge itself
++    };
++    std::vector<ProgramLibrary> program_libraries;   // loaded libraries that hold only code of the program itself (modules named main_...)
++    std::size_t merge_at = 8;             // PS2_EE_LIVE_MERGE=<n>: libraries made since the last merge that start one (0: never)
++    std::size_t merge_tick = 0;
++    std::size_t merge_next = 0;           // no merge is looked at before program_libraries has this many (the last look found too few to replace)
++    bool merging = false;                 // a merge is queued or running
++    std::uint64_t last_stop_frame = 0;    // stops come in bursts: a merge waits for a quiet spell after the last one
+     Clock::time_point began = Clock::now();
+ 
+     // Background translation of settled windows. Everything here but what is marked is used by the emulation thread only.
+@@ -207,9 +223,30 @@
+     ps2::add_modules_ranked(table, n, rank, soft.data());
+     modules += n;
+     ++g->libraries;
++    bool program = true;
++    for (std::uint32_t k = 0; k < n && program; ++k) program = table[k].name && std::strncmp(table[k].name, "main_", 5) == 0 && table[k].fixed_base;
++    if (program) {
++        State::ProgramLibrary &lib = g->program_libraries.emplace_back();
++        lib.path = path;
++        lib.merged = ps2::os::utf8(path.filename()).find('p', 9) != std::string::npos;
++        for (std::uint32_t k = 0; k < n; ++k)
++            for (std::uint32_t u = 0; u < table[k].count; ++u) {
++                const ps2::UnitInfo &unit = table[k].units[u];
++                if (!unit.entries) continue;
++                for (std::uint32_t i = 0; i < unit.size / 4u; ++i)
++                    if (unit.entries[i]) lib.entries.push_back(table[k].fixed_base + unit.base + 4u * i);
++            }
++    }
+     return true;
+ }
+ 
++// The file next to a merged library that names the libraries it was made from (one file name a line): they go once it has loaded.
++fs::path replaces_list(const fs::path &library) {
++    fs::path list = library;
++    list.replace_extension(".replaces");
++    return list;
++}
++
+ bool is_cache_library(const fs::path &p, std::string &prefix) {
+     const std::string name = ps2::os::utf8(p.filename());
+     const std::size_t dash = name.find('-');
+@@ -402,6 +439,13 @@
+ 
+ // The analysis of the program itself (about half a second for a big game), made once: by whoever needs it first, or ahead of time by
+ // the thread prepare_in_background() starts. Everything that needs it waits for the lock.
++// PS2_LIVE_SIGN_LATER=1 (a test of the on-device build whose libraries are signed on a computer between runs): a library that does
++// not load is kept for that, its code runs in the interpreter for now, and translating goes on instead of stopping after two.
++bool sign_later() {
++    static const bool on = ps2::os::env("PS2_LIVE_SIGN_LATER") == "1";
++    return on;
++}
++
+ void ensure_analysis() {
+     std::error_code error;
+     std::lock_guard lock(g->prep_mutex);
+@@ -440,10 +484,11 @@
+ 
+ // Translates, compiles and links one request into a library file of the cache (not loaded yet). `what` names it in messages. A
+ // background build compiles below normal priority, never starves into normal on its own, and goes to normal when `urgent` is set.
+-Built build_library(recomp::LiveRequest request, const std::string &what, bool background, const std::atomic<bool> *urgent, const std::atomic<bool> *cancel, bool quick = false, bool upgrade = false) {
++Built build_library(recomp::LiveRequest request, const std::string &what, bool background, const std::atomic<bool> *urgent, const std::atomic<bool> *cancel, bool quick = false, bool upgrade = false, bool merged = false) {
+     Built b;
++    // After the dash: the time in milliseconds (11 hex digits), then b for a background build, q for a quick one, p for a merge.
+     const std::string id = lb::hex(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()), 11) +
+-                           (background ? "b" : "") + (quick ? "q" : "");
++                           (background ? "b" : "") + (quick ? "q" : "") + (merged ? "p" : "");
+     request.prefix = "m_" + request.name + "_" + id + "_";
+     request.stamp = g->stamp;
+     b.work = g->cache / ("work-" + id);
+@@ -530,8 +575,33 @@
+         request.sparse_checks = job->sparse;
+         request.candidates = job->candidates;
+         request.entries = job->entries;
+-        add_window_entries(request, job->static_calls, job->known_entries);
+-        const Built built = g->quitting.load() || job->cancel.load() ? Built{} : build_library(request, "the window " + job->name, true, &job->urgent, &job->cancel, job->quick, job->upgrade);
++        if (job->merge) {
++            // All of the program's code that the analysis finds, from every entry point the stops found (the libraries' own tables and
++            // entries.txt) and every call the program makes. Nothing is left to another library: this one replaces them.
++            ensure_analysis();
++            if (g->program_analysis) {
++                const auto [begin, end] = g->program_analysis->code_range();
++                request.text_begin = begin;
++                request.text_end = end;
++                // What follows the code is data and the game's variables: no part of the library (whole units of 16 KiB).
++                if (end > job->base && end - job->base < request.image.size()) {
++                    const std::uint32_t keep = std::min<std::uint32_t>(static_cast<std::uint32_t>(request.image.size()), (end - job->base + recomp::kWindowUnit - 1) & ~(recomp::kWindowUnit - 1));
++                    request.image.resize(keep);
++                }
++                for (const std::uint32_t t : g->program_analysis->calls_into(job->base, static_cast<std::uint32_t>(request.image.size()))) request.entries.push_back(t);
++            }
++            std::error_code error;
++            if (!g->game_dir.empty() && fs::is_regular_file(g->game_dir / "entries.txt", error))
++                for (const std::uint32_t e : recomp::read_entries(ps2::os::utf8(g->game_dir / "entries.txt")).main) request.entries.push_back(e);
++            request.entries.erase(std::remove_if(request.entries.begin(), request.entries.end(), [&](std::uint32_t e) { return e - job->base >= request.image.size(); }), request.entries.end());
++            std::sort(request.entries.begin(), request.entries.end());
++            request.entries.erase(std::unique(request.entries.begin(), request.entries.end()), request.entries.end());
++        } else {
++            add_window_entries(request, job->static_calls, job->known_entries);
++        }
++        const Built built = g->quitting.load() || job->cancel.load() ? Built{}
++                            : job->merge ? build_library(request, "the program's own code as one library", true, &job->urgent, &job->cancel, false, true, true)
++                                         : build_library(request, "the window " + job->name, true, &job->urgent, &job->cancel, job->quick, job->upgrade);
+         job->timing = built.timing;
+         job->files = built.files;
+         job->code = built.generated.code;
+@@ -611,6 +681,42 @@
+ void finish_background(const std::shared_ptr<BgJob> &job) {
+     std::error_code error;
+     const std::uint32_t size = static_cast<std::uint32_t>(job->image.size());
++    if (job->merge) {
++        g->merging = false;
++        if (job->state != kBuilt) {
++            say("merging the program's code into one library did not work%s%s: the libraries stay as they are", job->error.empty() ? "" : ": ", job->error.c_str());
++            g->merge_at = 0;   // not again in this run
++            return;
++        }
++        // The list first: a library that cannot load yet (PS2_LIVE_SIGN_LATER) does its replacing at the next start, once it is signed.
++        {
++            std::ofstream list(replaces_list(job->library), std::ios::binary);
++            for (const fs::path &p : job->replaces) list << ps2::os::utf8(p.filename()) << '\n';
++        }
++        std::size_t modules = 0;
++        if (!load_library(job->library, modules, 2)) {
++            say("the merged library of the program's code does not load (%s)", ps2::os::utf8(job->library.filename()).c_str());
++            if (!sign_later()) {
++                fs::remove(job->library, error);
++                fs::remove(replaces_list(job->library), error);
++            }
++            g->merge_at = 0;   // not again in this run (signed outside the app, it is loaded at the next start)
++            return;
++        }
++        // It runs before them from now on (rank 2); the files can go now, what is mapped of them stays until the game ends.
++        std::uintmax_t freed = 0;
++        for (const fs::path &p : job->replaces) {
++            freed += fs::file_size(p, error);
++            fs::remove(p, error);
++        }
++        fs::remove(replaces_list(job->library), error);
++        g->program_libraries.erase(std::remove_if(g->program_libraries.begin(), g->program_libraries.end(), [&](const State::ProgramLibrary &l) {
++            return std::find(job->replaces.begin(), job->replaces.end(), l.path) != job->replaces.end();
++        }), g->program_libraries.end());
++        say("switched in the program's code as one library: %zu libraries (%.0f MB) replaced, %.1f s in the background (translate %.1f, compile %.1f, link %.1f), %zu instructions, %zu entry points, %zu files", job->replaces.size(),
++            static_cast<double>(freed) / 1048576.0, job->seconds, job->timing.generate, job->timing.compile, job->timing.link, job->code, job->entry_points, job->files);
++        return;
++    }
+     if (job->cancel.load()) {
+         if (g->verbose) say("the background translation of window 0x%08X (image %s) was ended: the window changed", job->base, job->name.c_str());
+         return;
+@@ -633,7 +739,7 @@
+         std::size_t modules = 0;
+         if (!load_library(job->library, modules, 1)) {
+             say("the library made in the background does not load (%s)", ps2::os::utf8(job->library.filename()).c_str());
+-            if (++g->bg_failures >= 2) g->background = false;
++            if (!sign_later() && ++g->bg_failures >= 2) g->background = false;
+             return;
+         }
+         g->fast.erase(job->name);
+@@ -658,7 +764,7 @@
+     std::size_t modules = 0;
+     if (!load_library(job->library, modules, job->quick ? 0 : 1)) {
+         say("the library made in the background does not load (%s)", ps2::os::utf8(job->library.filename()).c_str());
+-        if (++g->bg_failures >= 2) g->background = false;
++        if (!sign_later() && ++g->bg_failures >= 2) g->background = false;
+         return;
+     }
+     g->whole.insert(job->name);
+@@ -771,6 +877,7 @@
+ 
+ constexpr std::uint32_t kWatchEvery = 8;      // frames between two looks at the windows (about 0.13 s)
+ constexpr int kSettledChecks = 3;             // looks in a row that saw the same content: about 0.4 s of no change
++constexpr std::uint64_t kMergeQuietFrames = 600;   // frames with no stop before the program's libraries are merged (about 10 s)
+ constexpr int kJobsPerWindow = 4;             // background builds for one window in a run (a window that keeps changing is not chased)
+ constexpr std::size_t kMaxActive = 4;         // builds waiting for the worker
+ 
+@@ -902,9 +1009,16 @@
+ 
+ }  // namespace
+ 
++void maybe_merge();
++
+ void frame_tick() {
+-    if (!g || !g->ready || !g->background) return;
++    if (!g || !g->ready) return;
+     if (g->done_count.load()) take_finished();
++    if (++g->merge_tick >= kWatchEvery * 4) {
++        g->merge_tick = 0;
++        maybe_merge();
++    }
++    if (!g->background) return;
+     if (++g->tick < kWatchEvery) return;
+     g->tick = 0;
+     watch_windows();
+@@ -940,6 +1054,7 @@
+     g->quick_flags = lb::compile_flags(quick == "off" ? opt : quick);
+     g->two_step = quick != "off" && g->quick_flags != g->flags;
+     g->keep_work = !ps2::os::env("PS2_EE_LIVE_KEEP").empty();
++    if (const std::string v = ps2::os::env("PS2_EE_LIVE_MERGE"); !v.empty()) g->merge_at = std::strtoul(v.c_str(), nullptr, 10);
+     g->jobs = std::clamp<std::size_t>(std::thread::hardware_concurrency() * 3 / 4, 2, 9);   // a build in the background: most of the machine, below normal priority
+     g->jobs_now = std::clamp<std::size_t>(std::thread::hardware_concurrency(), 2, 16);   // the game is paused while this runs: all of it
+     if (const std::string v = ps2::os::env("PS2_EE_LIVE_JOBS"); !v.empty()) g->jobs = g->jobs_now = std::clamp<std::size_t>(std::strtoul(v.c_str(), nullptr, 10), 1, 16);
+@@ -973,6 +1088,8 @@
+                 } else {
+                     fs::remove(e.path(), error);
+                 }
++            } else if (e.is_regular_file() && file.size() > 9 && file.ends_with(".replaces")) {
++                if (file.compare(0, 8, mine) != 0) fs::remove(e.path(), error);
+             } else if (e.is_regular_file() && is_cache_library(e.path(), prefix)) {
+                 if (prefix == mine) libraries.push_back(e.path());
+                 else fs::remove(e.path(), error);
+@@ -981,7 +1098,33 @@
+             }
+         }
+         std::sort(libraries.begin(), libraries.end());
++        // The newest merge of the program's own code that loads goes first (rank 2), and the libraries it was made from go.
++        std::set<fs::path> taken;
++        for (auto it = libraries.rbegin(); it != libraries.rend(); ++it) {
++            if (ps2::os::utf8(it->filename()).find('p', 9) == std::string::npos) continue;
++            taken.insert(*it);
++            if (!load_library(*it, modules, 2)) {
++                if (!sign_later()) {   // a test run signs it on a computer before the next start
++                    fs::remove(*it, error);
++                    fs::remove(replaces_list(*it), error);
++                }
++                continue;
++            }
++            ++files;
++            std::size_t gone = 0;
++            if (std::ifstream list(replaces_list(*it)); list)
++                for (std::string line; std::getline(list, line);)
++                    if (!line.empty() && line.find('/') == std::string::npos && line.find('\\') == std::string::npos) {
++                        const fs::path old = g->cache / ps2::os::path(line);
++                        taken.insert(old);
++                        gone += fs::remove(old, error);
++                    }
++            fs::remove(replaces_list(*it), error);
++            if (gone) say("the program's code is one library now: %zu libraries it was made from were deleted", gone);
++            break;
++        }
+         for (const fs::path &p : libraries) {
++            if (taken.count(p)) continue;
+             // A quick library has a q after the dash; it runs only where no better one of the same content has the function.
+             const std::string name = ps2::os::utf8(p.filename());
+             if (load_library(p, modules, name.find('q', 9) == std::string::npos ? 1 : 0)) ++files;
+@@ -1001,7 +1144,7 @@
+     g->background = bg != "0" && bg != "off";
+     g->verbose = !ps2::os::env("PS2_EE_LIVE_VERBOSE").empty();
+     g->watch.assign(g->windows.size(), Watch{});
+-    if (g->background) std::atexit([] { quit_worker(); });   // a build in progress ends with the program; the line of numbers is said
++    if (g->background || g->merge_at) std::atexit([] { quit_worker(); });   // a build in progress ends with the program; the line of numbers is said
+     g->ready = true;
+     say("translating code the build does not have while the game runs%s, with %s, into %s", g->background ? " (windows that settle are translated in the background)" : "", ps2::os::utf8(g->compiler).c_str(), cache.c_str());
+ }
+@@ -1181,6 +1324,56 @@
+     }
+ }
+ 
++// The emulation thread, now and then: once enough libraries of the program's own code were made since the last merge, and no stop for a
++// while, the program's code is translated again as one library in the background (below normal priority, and held while a stop or a build
++// the game may wait for runs). It covers every entry point those libraries serve; when it is in, they are deleted.
++void maybe_merge() {
++    if (g->merging || !g->merge_at || g->program_libraries.size() < g->merge_next) return;
++    std::size_t fresh = 0;
++    for (const State::ProgramLibrary &l : g->program_libraries) fresh += !l.merged;
++    if (fresh < g->merge_at || ps2::frame_count() - g->last_stop_frame < kMergeQuietFrames || g->priority_work.load()) return;
++    g->merge_next = g->program_libraries.size() + 1;   // whatever this look decides, not again before another library is there
++    // The segment of the program that holds most of what those libraries serve (games have one).
++    std::size_t best = g->segments.size(), best_count = 0;
++    for (std::size_t k = 0; k < g->segments.size(); ++k) {
++        std::size_t count = 0;
++        for (const State::ProgramLibrary &l : g->program_libraries)
++            for (const std::uint32_t e : l.entries) count += e - g->segments[k].first < g->segments[k].second;
++        if (count > best_count) best = k, best_count = count;
++    }
++    if (best == g->segments.size()) {
++        g->merge_next = g->program_libraries.size() + g->merge_at;
++        return;
++    }
++    const auto [address, bytes] = g->segments[best];
++    const std::uint32_t base = address & ~3u, size = std::min<std::uint32_t>(bytes & ~3u, kRamSize - base);
++    auto job = std::make_shared<BgJob>();
++    job->base = base;
++    job->image.assign(g_ram + base, g_ram + base + size);
++    job->name = "main_merged";
++    job->frame = ps2::frame_count();
++    job->upgrade = true;   // only improves code: waits behind the builds the game may need
++    job->merge = true;
++    job->sparse = true;    // the segment holds the game's variables too: checked by the first words of its functions only
++    for (const State::ProgramLibrary &l : g->program_libraries) {
++        // A library goes only when every entry point it serves is inside this image (the merge takes each of them as an entry point).
++        if (std::any_of(l.entries.begin(), l.entries.end(), [&](std::uint32_t e) { return e - base >= size; })) continue;
++        job->replaces.push_back(l.path);
++        job->entries.insert(job->entries.end(), l.entries.begin(), l.entries.end());
++    }
++    std::size_t fresh_here = 0;
++    for (const State::ProgramLibrary &l : g->program_libraries)
++        fresh_here += !l.merged && std::find(job->replaces.begin(), job->replaces.end(), l.path) != job->replaces.end();
++    if (fresh_here < g->merge_at) {
++        g->merge_next = g->program_libraries.size() + g->merge_at - fresh_here;
++        return;
++    }
++    job->candidates = function_starts(pointers_into(base, size));
++    g->merging = true;
++    say("merging the %zu libraries of the program's own code into one, in the background (%zu entry points)", job->replaces.size(), job->entries.size());
++    enqueue(job);
++}
++
+ bool translate_missing(std::uint32_t pc) {
+     if (!g || !g->ready || g->failed.count(pc)) return false;
+     const auto began = Clock::now();
+@@ -1190,6 +1383,9 @@
+         Waiting() { ++g->priority_work; }
+         ~Waiting() { --g->priority_work; }
+     } waiting;
++    struct Quiet {
++        ~Quiet() { g->last_stop_frame = ps2::frame_count(); }
++    } quiet;
+ 
+     // A window that settled earlier may have been built in the background by now: take it in, and the game goes on without a pause.
+     if (g->done_count.load()) {
+@@ -1301,6 +1497,12 @@
+     const auto load_began = Clock::now();
+     if (!load_library(built.library, modules, quick ? 0 : 1)) {
+         say("the library made just now does not load (%s)", ps2::os::utf8(built.library.filename()).c_str());
++        if (sign_later()) {
++            g->failed.insert(pc);
++            if (!request.focused) g->whole.insert(name);   // later misses in this window translate only what they reach
++            say("kept to be signed outside the app (PS2_LIVE_SIGN_LATER): the interpreter runs this code for now");
++            return false;
++        }
+         return fail("the game stops");
+     }
+     g->failures = 0;

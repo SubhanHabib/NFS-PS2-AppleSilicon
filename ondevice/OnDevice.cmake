@@ -23,6 +23,13 @@ od_patch(od_live_build "fs::path find_compiler() {\n"
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/live_build_ondevice.cpp.new" "#include \"${od}/live_build_ondevice.inc\"\n${od_live_build}")
 file(COPY_FILE "${CMAKE_CURRENT_BINARY_DIR}/live_build_ondevice.cpp.new" "${CMAKE_CURRENT_BINARY_DIR}/live_build_ondevice.cpp" ONLY_IF_DIFFERENT)
 
+# ee-live.patch: the libraries of the program's own code (one per stop when the app has no translated code) are merged into one in the
+# background and replace the others at the next start; PS2_LIVE_SIGN_LATER=1 keeps a library that does not load yet, for a test whose
+# libraries are signed on a computer between runs.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${rt}/src/ee_live.cpp" "${od}/ee-live.patch")
+execute_process(COMMAND patch -s -f -o "${CMAKE_CURRENT_BINARY_DIR}/ee_live_ondevice.cpp.new" "${rt}/src/ee_live.cpp" -i "${od}/ee-live.patch" COMMAND_ERROR_IS_FATAL ANY)
+file(COPY_FILE "${CMAKE_CURRENT_BINARY_DIR}/ee_live_ondevice.cpp.new" "${CMAKE_CURRENT_BINARY_DIR}/ee_live_ondevice.cpp" ONLY_IF_DIFFERENT)
+
 # The headers that translated code includes, embedded in the app as the upstream runner does it.
 set(od_headers)
 foreach(entry "cpu:Cpu" "fpu:Fpu" "vu:Vu" "vu_ops:VuOps" "memory:Memory" "mmi:Mmi" "generated:Generated" "ee_live_abi:EeLiveAbi")
@@ -38,7 +45,7 @@ endforeach()
 
 set(ondevice_sources
     "${CMAKE_CURRENT_BINARY_DIR}/live_build_ondevice.cpp"
-    "${rt}/src/ee_live.cpp"
+    "${CMAKE_CURRENT_BINARY_DIR}/ee_live_ondevice.cpp"
     "${od_upstream}/recomp/eerecomp_gen.cpp" "${od_upstream}/recomp/codegen.cpp" "${od_upstream}/recomp/analysis.cpp"
     "${od_upstream}/recomp/elf.cpp" "${od_upstream}/recomp/snr2.cpp"
     "${od}/compiler/InProcessCompiler.cpp" "${od}/compiler/LiveLibrary.cpp" "${od}/compiler/Linker.cpp" "${od}/OnDeviceSetup.cpp"

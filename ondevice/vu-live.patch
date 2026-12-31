@@ -1,0 +1,14 @@
+--- a/runtime/src/vu_live.cpp
++++ b/runtime/src/vu_live.cpp
+@@ -194,6 +194,11 @@ bool build(const std::vector<Pending> &batch, const std::string &id, Timing &tim
+     std::size_t loaded = 0;
+     if (!load_library(final_path, loaded)) {
+         say("the library made just now does not load (%s)", ps2::os::utf8(final_path.filename()).c_str());
++        // PS2_LIVE_SIGN_LATER=1 (a test whose libraries are signed on a computer between runs): kept for that, building goes on.
++        if (ps2::os::env("PS2_LIVE_SIGN_LATER") == "1") {
++            say("kept to be signed outside the app (PS2_LIVE_SIGN_LATER): the interpreter runs these programs for now");
++            return true;
++        }
+         return false;
+     }
+     return true;

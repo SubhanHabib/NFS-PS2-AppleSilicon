@@ -40,11 +40,16 @@ Only the front end is per console (each recompiler already writes C or C++). The
 - JIT-on check, and the shipped StikDebug script;
 - later, the optional on-device signing.
 
-## Rough cost (estimates, not measured)
+## Cost
 
-- Most Wanted's translated code is about 1.7 million lines of C++ (EE 1.3M, IOP 0.36M, VU 23k). On the Mac it builds in
-  minutes; on an iPhone 16 Pro expect roughly 5 to 15 minutes, once per disc.
-- Embedded clang + LLVM adds very roughly 60 to 100 MB to the app.
+Measured 31 Dec on the Mac (ondevice/compiler, clang 23 as a library in the process, target arm64-apple-ios17.0, -O1):
+- Most Wanted EE + VU, 278 files, 1.32 million lines: 176 s on one core, no failures, 38 MB of objects.
+  IOP (0.36M lines) not timed yet.
+- Biggest file: 146 MB peak memory. Three or four compile threads fit in a phone's memory.
+- Estimate for the device (not measured): an iPad M4 or iPhone 16 Pro core is close to a Mac core, so with 3 threads
+  about 1 to 3 minutes per disc.
+
+Not measured: embedded clang + LLVM + lld adds very roughly 60 to 100 MB to the app.
 
 ## Steps
 

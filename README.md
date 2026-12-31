@@ -212,6 +212,6 @@ Also uses:
 
 **Licences:** our source code is MIT ([LICENSE](LICENSE)). The [pcsx2gs](pcsx2gs) folder is PCSX2 code under GPL 3 or later ([pcsx2gs/LICENSE](pcsx2gs/LICENSE)), and the app uses it by default, so the app as a whole is GPL 3. Third-party notices: the [Notices](Notices) folder.
 
-**No game files are included.** You need your own copy of each game. The app asks for it and checks it before it plays.
+**No game files are included.** The `.ipa` contains code translated from the games. Everything else (art, sound, video, levels) comes from your own disc, so you need your own copy of each game. The app asks for it and checks it before it plays.
 
 This is an unofficial fan project. It isn't affiliated with or endorsed by Electronic Arts or Sony Interactive Entertainment. Need for Speed and all other trademarks belong to their owners.

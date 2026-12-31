@@ -6,30 +6,30 @@ on the Mac (tools/build_retail.py) and the .ipa carries the translated game code
 
 ## Why a compiler has to be on the device
 
-iOS runs native code only if it was signed before install, or if JIT is switched on for the app from outside (StikDebug;
-on iOS 26+ with a per-app script). So the app can make and run native code only with JIT on (or by signing it, see below).
+iOS runs native code only if it is signed by a certificate the device trusts, or if JIT is switched on for the app from
+outside (StikDebug; on iOS 26+ with a per-app script). The PS3 thread proved on an iPad Pro M4 (iPadOS 27.4, no debugger,
+31 Dec) that a library signed with the team certificate the app was installed with, copied into Documents, loads with
+dlopen and runs. Ad-hoc signed, unsigned and MAP_JIT memory were refused. The library needs no profile or entitlements.
+Not tested yet: signing on the device itself, and free Apple ID certificates.
 
 ## The plan for PS2
 
-**Main path, JIT on.**
+**Main path, signed libraries.** The upstream runtime's live translation (runtime/src/ee_live.cpp, below) does the work;
+only where its compiler runs changes.
 1. Import: the app reads SYSTEM.CNF and the boot ELF from the player's ISO (as it does now).
-2. Translate: the recompiler that the Mac runs today (upstream `recomp/analysis.cpp`, `codegen.cpp`, `vurecomp_gen.cpp`,
-   plain C++) runs inside the app and writes the same C++ it writes on the Mac.
-3. Compile: an embedded clang + LLVM (AArch64 only, linked into the app as libraries, no separate process) compiles that C++
-   to object files, once, with a progress bar. The objects are kept in the app's data, keyed by disc and app version.
-4. Play: each launch, LLVM's JIT linker (ORC/JITLink) loads the cached objects into JIT memory. That is fast.
-5. Code the first pass did not find (code loaded later, new vector-unit programs) is compiled the same way on a worker thread
-   while the game runs, as upstream's desktop `ee_live.cpp` / `vu_live.cpp` do with an external compiler. Until it is ready,
-   that code runs in the interpreter (below), so the game does not stop.
+2. Translate: ee_live.cpp runs the recompiler in the app (upstream `recomp/eerecomp_gen.cpp`, `codegen.cpp`,
+   `analysis.cpp`) on the boot ELF and writes the same live-form C++ the Mac's `eerecomp --live-image` writes.
+3. Compile and link: clang and lld as libraries in the app (ondevice/compiler) make a .dylib, a quick -O0 one first and
+   an -O1 one later in the background (ee_live's own two-step build).
+4. Sign with the team certificate (the PS3 thread's signer, hooked in through `ps2_ondevice_set_signer`), then dlopen.
+   Libraries are cached in the app's data by stamp (translator, headers, flags, program), so this happens once per disc.
+5. Code found later (loaded overlays, missed entries) goes through the same path while the game runs.
 
-Same translator as today, so the same behaviour as the builds we tested; only where the compiler runs changes.
+**Backup, JIT.** With get-task-allow and StikDebug attached, the same objects can go into a JIT region instead of a signed
+library (shared JIT check and region code with PS1 and PS3). Only if signing fails for some players.
 
-**Fallback, JIT off.** The interpreters run everything: EE (Interp.cpp, made to work without the Mac's tables), vector units
-(upstream `vu_micro.cpp`, PS2_VU_INTERPRET), IOP. Slower; to be measured before promising anything.
-
-**Option to test: native speed without JIT.** Compile to a .dylib on the device and sign it with the player's own sideload
-certificate imported from SideStore/AltStore, then load it. LiveContainer signs code on the device this way (bundled zsign).
-Not tried yet on iOS 26/27.
+**Fallback, nothing native.** The interpreters: EE (upstream ee_live falls back to its interpreter until a library is
+ready), vector units (upstream `vu_micro.cpp`), IOP (`iop/cpu.cpp`). Slower; to be measured before promising anything.
 
 ## Shared with PS1 and PS3
 
@@ -37,8 +37,8 @@ Only the front end is per console (each recompiler already writes C or C++). The
 - embedded clang + LLVM, built once for iOS arm64;
 - compile-to-object cache, JIT loader (ORC/JITLink) with a memory manager that uses the region StikDebug's script makes
   executable (PS1 thread proves how JIT is switched on);
-- JIT-on check, and the shipped StikDebug script;
-- later, the optional on-device signing.
+- the team-certificate signer and the dlopen path (PS3 thread);
+- JIT-on check, and the shipped StikDebug script, as the backup.
 
 ## Cost
 
@@ -60,6 +60,14 @@ Measured 31 Dec on the Mac (ondevice/compiler, clang 23 as a library in the proc
   ships empty files with those header names (`-isystem stubs`). Our own headers are then read fresh each time, so
   macros such as PS2_LIVE_EE still work. The PCH flags must match the compile flags (-std, -O level): one PCH per level.
 
+- Most Wanted's whole boot ELF in live form (`eerecomp --live-image`, 370 units, 1.32 MB of code): 371 files, 64 s on
+  3 threads, 972 MB peak. The objects need only three symbols from outside: ___stack_chk_fail, ___stack_chk_guard and
+  _memset_pattern16. Game code is compiled without stack canaries, and Linker.cpp links against a names-only
+  libSystem stub that it writes itself, so the device needs no SDK to link either.
+- Shipped header files (ondevice/make-headers.sh): the precompiled standard headers carry the header text inside
+  (`-Xclang -fmodules-embed-all-files`). Tested: same machine code with the SDK copy they were made from deleted.
+- On iOS the compile threads are capped by `os_proc_available_memory()`: 400 MB each, half of what is free.
+
 Not measured: embedded clang + LLVM + lld adds very roughly 60 to 100 MB to the app.
 
 ## Already upstream
@@ -71,18 +79,27 @@ On the desktop it starts an external compiler. On iOS, live_build's job runner b
 -> in-process lld -> sign with the team certificate (PS3 thread, proven on the iPad 31 Dec: a team-signed dylib in Documents
 loads with dlopen, no JIT) -> dlopen.
 
-## What our iOS runtime lacks today
+## Built so far (31 Dec)
 
-retail/CMakeLists.txt builds only part of the upstream runtime. Missing for on-device: ee_live.cpp, vu_live.cpp,
-live_build.cpp, vu_micro.cpp (VU interpreter/JIT; we use Vector.cpp, which stops on an unknown program) and iop/cpu.cpp
-(IOP interpreter; our IOP.cpp runs only translated IOP code and stops on a miss). Bridge.cpp stubs
-ee::live::translate_missing. The clean app adds those units, drops the ${ee} ${vu} ${iop} lists, and wires live_build's
-compile_and_link and find_compiler to ondevice/.
+With `-DPS2_ONDEVICE_COMPILE=ON -DONDEVICE_LLVM_DIR=<iOS clang/lld/LLVM install>` (ondevice/OnDevice.cmake):
+- ee_live.cpp and the translator are built into the app; live_build.cpp is patched at configure time so find_compiler
+  names the in-app compiler and compile_and_link calls ondevice::build_library (ondevice/live_build_ondevice.inc).
+- `ps2_ondevice_setup(resources, cache)` tells it where the shipped header files and the library cache are;
+  the bridge starts ee_live from the boot ELF it loaded off the disc.
+- All of it compiles for iOS arm64. Nothing is linked or run on a device: that needs clang, lld and LLVM built for iOS
+  (ondevice/build-llvm-ios.sh, needs the llvm-project source).
+
+## Still missing for a clean app
+
+retail/CMakeLists.txt still builds the translated game code (${ee} ${vu} ${iop}, Modules.cmake) and Bridge.cpp's
+per-game table. The clean app drops those and adds vu_live.cpp / vu_micro.cpp (vector units; we use Vector.cpp, which
+stops on an unknown program) and iop/cpu.cpp (IOP interpreter; our IOP.cpp runs only translated IOP code and stops on
+a miss).
 
 ## Steps
 
-1. Build clang + LLVM libraries for iOS arm64 (needs the llvm-project source).
-2. Run the recompiler inside the app on the imported ISO; check its C++ matches the Mac's.
-3. In-process compile to cached objects; load with JITLink.
-4. Live compile of missed code and VU programs; interpreter until ready.
-5. Clean .ipa with no game code; on the iPad: import disc, translate, race. Measure JIT on and off.
+1. Build clang + LLVM + lld libraries for iOS arm64 (ondevice/build-llvm-ios.sh; needs the llvm-project source).
+2. Link the app with them; make the header files (ondevice/make-headers.sh) with the Mac clang from the same source.
+3. Hook in the signer; on the iPad, check one library is made, signed and loaded.
+4. Clean .ipa with no game code (generic boot, IOP and VU interpreters); import a disc, translate, race.
+5. Measure: first translation time, memory, speed. Then the JIT backup only if needed.

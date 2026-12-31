@@ -15,7 +15,7 @@ OBJC2_SHA = '3a12a8ed07aefc768292f076dc3ac8c48f3781c8f2d5851dd3d98950e8c5a89f'
 
 def build(work, headers):
     root = work/'metal-gs'
-    dest = root/('device-metal-29.0.1.1-rust-'+TOOLCHAIN)
+    dest = root/('device-metal-29.0.1.1-rust-'+TOOLCHAIN+'-remap')  # -remap: no home folder paths inside (below)
     if (dest/'lib/libwgpu_native.a').is_file():
         return dest
     with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -49,7 +49,9 @@ def build(work, headers):
         config = 'patch.crates-io.objc2.path='+json.dumps(str(objc))
         rustc = subprocess.check_output(['rustup','which','--toolchain',TOOLCHAIN,'rustc'],text=True).strip()
         env = dict(os.environ,RUSTC=rustc,IPHONEOS_DEPLOYMENT_TARGET='16.0',CARGO_TARGET_DIR=str(root/'cargo-target'),
-                   CARGO_ENCODED_RUSTFLAGS='\x1f'.join(['-L','native='+str(stage),'-l','static=nfs_os_version','-l','framework=Foundation']))
+                   # Panic messages carry source paths: write the stage and the home folder (cargo registry) as neutral names.
+                   CARGO_ENCODED_RUSTFLAGS='\x1f'.join(['-L','native='+str(stage),'-l','static=nfs_os_version','-l','framework=Foundation',
+                                                       '--remap-path-prefix='+str(Path.home())+'=~','--remap-path-prefix='+str(stage)+'=stage']))  # the last match wins
         cargo = ['rustup','run',TOOLCHAIN,'cargo','--config',config]
         # Only the source of the verified objc2 crate changes. Keep every locked version.
         lock = src/'Cargo.lock'

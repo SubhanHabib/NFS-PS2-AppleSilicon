@@ -86,8 +86,9 @@ With `-DPS2_ONDEVICE_COMPILE=ON -DONDEVICE_LLVM_DIR=<iOS clang/lld/LLVM install>
   names the in-app compiler and compile_and_link calls ondevice::build_library (ondevice/live_build_ondevice.inc).
 - `ps2_ondevice_setup(resources, cache)` tells it where the shipped header files and the library cache are;
   the bridge starts ee_live from the boot ELF it loaded off the disc.
-- All of it compiles for iOS arm64. Nothing is linked or run on a device: that needs clang, lld and LLVM built for iOS
-  (ondevice/build-llvm-ios.sh, needs the llvm-project source).
+- ondevice/build-llvm-ios.sh builds clang, lld and LLVM 23.1.7 as iOS arm64 static libraries (host tblgen first; no
+  shared libraries, libLTO or libRemarks dylibs, which iOS's linker refuses; installs libraries and headers only:
+  168 archives, 317 MB, platform iOS, minimum 17.0). The clean app links them, so its minimum iOS is 17.0.
 
 ## The clean app (no game code)
 
@@ -109,6 +110,16 @@ With `-DPS2_ONDEVICE_COMPILE=ON -DONDEVICE_LLVM_DIR=<iOS clang/lld/LLVM install>
   os_proc_available_memory allows at 400 MB each.
 - Two precompiled headers: std-O0.pch, and std-O1.pch for every optimising level (an -O3 compile with it gives the same
   code as one without).
+- Before a game starts the app checks `PSTouchSigningCertificate.canSign` and opens the Signing certificate screen if no
+  certificate is imported (Settings > System > Signing certificate shows its state).
+- Maintainer test without a certificate on the device: launch with devicectl and NFS_PS2_TEST_DRIVE=1
+  NFS_PS2_TEST_MAC_SIGN=1. The app sets no signer, so the libraries keep lld's ad-hoc signature, iOS refuses them and the
+  game stops; copy the cache folder to the Mac, `codesign -f -s <team identity>` each library, copy it back and launch
+  again. Repeat until a launch makes no new library. Tests everything but signing on the device.
+- No builder paths ship: make-headers.sh makes the .pch files in /private/tmp/ps2-ondevice-headers, the runtime compiles
+  with -ffile-prefix-map=$HOME/=, and wgpu-native with --remap-path-prefix (tools/metal_device.py).
+- Notices: Notices/llvm.txt (Apache-2.0 WITH LLVM-exception) and Notices/apple-libc-headers.txt (APSL 2.0 and the BSD
+  notices of the SDK headers inside the .pch files).
 - Limits: ee_live starts once per process (a second game needs an app restart); the first session waits for the whole
   boot program's translation; nothing has run on a device yet.
 

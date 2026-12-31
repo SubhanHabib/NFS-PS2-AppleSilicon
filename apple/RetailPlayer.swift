@@ -424,6 +424,7 @@ final class RetailOutput {
     // NFS_PS2_BENCH=1 logs guest rate, new images, drops and sound every 50 fields.
     private let bench=ProcessInfo.processInfo.environment["NFS_PS2_BENCH"]=="1"
     private var dropped=0, unique=0, lastHash:UInt64=0, benchStart:TimeInterval=0, cpuTime:TimeInterval=0, repeats=0
+    private var benchBlock:UInt64=UInt64.max   // n/50 of the last PS2BENCH line
     // NFS_PS2_SAME=1 sends every picture to the screen again, even when it did not change (Build 15 behaviour).
     private let sendSame=ProcessInfo.processInfo.environment["NFS_PS2_SAME"]=="1"
     private let catchUp=ProcessInfo.processInfo.environment["NFS_PS2_PACE"] != "old"
@@ -434,7 +435,7 @@ final class RetailOutput {
     func reset(pal:Bool) throws {
         guestHz=pal ? 50 : 59.94
         videoLock.lock(); latest=nil; videoLock.unlock()
-        previousPicture=0; presentationTime=0; dropped=0; unique=0; lastHash=0; benchStart=0; cpuTime=0; repeats=0
+        previousPicture=0; presentationTime=0; dropped=0; unique=0; lastHash=0; benchStart=0; cpuTime=0; repeats=0; benchBlock=UInt64.max
         soundBase=1; lockedBefore=nil
         setPaused(false)
         sound.reset()
@@ -602,7 +603,9 @@ final class RetailOutput {
         #endif
     }
     private func report(_ n:UInt64) {
-        guard n%50==0 else { return }
+        // Once per 50 fields. A game that draws every second field on odd fields never reaches n%50==0.
+        guard n/50 != benchBlock else { return }
+        benchBlock=n/50
         let now=ProcessInfo.processInfo.systemUptime
         if benchStart==0 { benchStart=now }
         let (made,played,underruns,concealed,ratio,queued,stretched,stretches)=sound.stats()

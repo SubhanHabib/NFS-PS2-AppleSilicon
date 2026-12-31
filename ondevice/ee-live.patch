@@ -198,10 +198,11 @@
  
  }  // namespace
  
+-void frame_tick() {
+-    if (!g || !g->ready || !g->background) return;
 +void maybe_merge();
 +
- void frame_tick() {
--    if (!g || !g->ready || !g->background) return;
++void frame_tick() {
 +    if (!g || !g->ready) return;
      if (g->done_count.load()) take_finished();
 +    if (++g->merge_tick >= kWatchEvery * 4) {
@@ -272,10 +273,24 @@
      g->ready = true;
      say("translating code the build does not have while the game runs%s, with %s, into %s", g->background ? " (windows that settle are translated in the background)" : "", ps2::os::utf8(g->compiler).c_str(), cache.c_str());
  }
-@@ -1181,6 +1324,56 @@
+@@ -1111,7 +1254,9 @@
      }
+     std::sort(targets.begin(), targets.end());
+     targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+-    targets.erase(std::remove_if(targets.begin(), targets.end(), [](std::uint32_t t) { return !ps2::has_code(t); }), targets.end());
++    // PS2_LIVE_SIGN_LATER: code already built into a library that could not load is run by the interpreter, so it counts as served.
++    // Otherwise every later stop that reaches it builds it again (Carbon: about 210 functions, 20 to 30 s, at each of 37 stops).
++    targets.erase(std::remove_if(targets.begin(), targets.end(), [](std::uint32_t t) { return !ps2::has_code(t) && !(sign_later() && g->failed.count(t)); }), targets.end());
+     return targets;
  }
  
+@@ -1178,7 +1323,57 @@
+             built.timing.link, built.generated.code, built.files);
+         remember(request.name, request.base, request.image, mine, true);
+         }
++    }
++}
++
 +// The emulation thread, now and then: once enough libraries of the program's own code were made since the last merge, and no stop for a
 +// while, the program's code is translated again as one library in the background (below normal priority, and held while a stop or a build
 +// the game may wait for runs). It covers every entry point those libraries serve; when it is in, they are deleted.
@@ -292,7 +307,7 @@
 +        for (const State::ProgramLibrary &l : g->program_libraries)
 +            for (const std::uint32_t e : l.entries) count += e - g->segments[k].first < g->segments[k].second;
 +        if (count > best_count) best = k, best_count = count;
-+    }
+     }
 +    if (best == g->segments.size()) {
 +        g->merge_next = g->program_libraries.size() + g->merge_at;
 +        return;
@@ -324,12 +339,10 @@
 +    g->merging = true;
 +    say("merging the %zu libraries of the program's own code into one, in the background (%zu entry points)", job->replaces.size(), job->entries.size());
 +    enqueue(job);
-+}
-+
+ }
+ 
  bool translate_missing(std::uint32_t pc) {
-     if (!g || !g->ready || g->failed.count(pc)) return false;
-     const auto began = Clock::now();
-@@ -1190,6 +1383,9 @@
+@@ -1190,6 +1385,9 @@
          Waiting() { ++g->priority_work; }
          ~Waiting() { --g->priority_work; }
      } waiting;
@@ -339,12 +352,13 @@
  
      // A window that settled earlier may have been built in the background by now: take it in, and the game goes on without a pause.
      if (g->done_count.load()) {
-@@ -1301,6 +1497,12 @@
+@@ -1301,6 +1499,13 @@
      const auto load_began = Clock::now();
      if (!load_library(built.library, modules, quick ? 0 : 1)) {
          say("the library made just now does not load (%s)", ps2::os::utf8(built.library.filename()).c_str());
 +        if (sign_later()) {
 +            g->failed.insert(pc);
++            for (const std::uint32_t entry : built.generated.accepted) g->failed.insert(entry);   // all of it waits for the signing
 +            if (!request.focused) g->whole.insert(name);   // later misses in this window translate only what they reach
 +            say("kept to be signed outside the app (PS2_LIVE_SIGN_LATER): the interpreter runs this code for now");
 +            return false;

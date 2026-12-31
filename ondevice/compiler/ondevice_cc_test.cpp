@@ -1,4 +1,5 @@
 // Mac test: ondevice_cc_test <source> <object> [clang++ arguments...]. Times one in-process compile.
+// InProcessCompiler.hpp is in PSTouch-iOS: build with -I ../PSTouch-iOS/Sources/PSTouchCompile/include (from the folder above this repo).
 #include "InProcessCompiler.hpp"
 
 #include <chrono>

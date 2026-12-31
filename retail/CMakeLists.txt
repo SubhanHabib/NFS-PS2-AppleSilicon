@@ -22,8 +22,16 @@ list(TRANSFORM sources REPLACE "^${rt}/src/gs/queue\\.cpp$" "${CMAKE_CURRENT_BIN
 set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/queue_apple.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${rt}/src/gs")
 # Build 28: the safety net (Interp.cpp). dispatch() runs code that the build has no translation for in an interpreter with the semantics
 # of the translated code (PS2_INTERP=0 turns it off; PS2_INTERP=force runs the game's units in it, for the picture proof).
-set(dispatch_src "${rt}/src/dispatch.cpp")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${dispatch_src}" "${CMAKE_CURRENT_SOURCE_DIR}/Interp.h" "${CMAKE_CURRENT_SOURCE_DIR}/InterpHooks.inc" "${CMAKE_CURRENT_SOURCE_DIR}/WindowData.inc")
+# dispatch-instances.patch: the lookup of translated modules does not look through every module for each pc. The code an app with no
+# game code translates while playing is one module per stop, each covering all of the program (300 of them made each new stop 6 to 12 s).
+# Only in the app with no game code for now: the beta, with all its code built in, keeps the lookup it was tested with.
+if(PS2_NO_GAME_CODE)
+    set(dispatch_src "${CMAKE_CURRENT_BINARY_DIR}/dispatch_instances.cpp")
+    execute_process(COMMAND patch -s -f -o "${dispatch_src}" "${rt}/src/dispatch.cpp" -i "${CMAKE_CURRENT_SOURCE_DIR}/dispatch-instances.patch" COMMAND_ERROR_IS_FATAL ANY)
+else()
+    set(dispatch_src "${rt}/src/dispatch.cpp")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${rt}/src/dispatch.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/dispatch-instances.patch" "${CMAKE_CURRENT_SOURCE_DIR}/Interp.h" "${CMAKE_CURRENT_SOURCE_DIR}/InterpHooks.inc" "${CMAKE_CURRENT_SOURCE_DIR}/WindowData.inc")
 function(net_patch var from to)
     string(FIND "${${var}}" "${from}" at)
     if(at EQUAL -1)

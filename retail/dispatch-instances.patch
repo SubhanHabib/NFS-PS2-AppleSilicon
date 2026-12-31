@@ -1,0 +1,124 @@
+--- dispatch.cpp
++++ dispatch.cpp
+@@ -37,6 +37,7 @@
+     const ModuleInfo *module;
+     int rank;
+     const SoftIndex *soft = nullptr;
++    std::uint32_t lo = 0, hi = 0;   // the offsets the module's units span: it has no entry outside them
+ };
+ 
+ // Every module there is: the ones the build was translated with and the ones translated while the game ran (ee_live.cpp, added by
+@@ -50,7 +51,30 @@
+ int g_max_rank = 0;
+ std::uint32_t g_module_span = 0;
+ std::vector<Instance> g_instances;
++// The code translated while playing is one module per stop, and each of them covers all of the program's code (fixed base, the size of
++// the segment): looking through every instance for each pc cost a stop of 6 to 12 s with 300 of them (has_code for each call of the
++// image, and a search of g_instances for each module: N * N), and slowed every call that leaves a module. So: which modules have an
++// instance (a count, for the modules placed at several bases), and the instance that served a pc last, good while g_instances is the same.
++std::unordered_map<const ModuleInfo *, int> g_instanced;
++std::uint32_t g_instances_gen = 0;
++struct Found {
++    std::uint32_t pc = ~0u, gen = ~0u;
++    std::size_t index = 0;
++};
++std::vector<Found> g_found(1u << 16);
+ 
++void clear_instances() {
++    g_instances.clear();
++    g_instanced.clear();
++    ++g_instances_gen;
++}
++
++void erase_instance(std::size_t k) {
++    if (--g_instanced[g_instances[k].module] <= 0) g_instanced.erase(g_instances[k].module);
++    g_instances.erase(g_instances.begin() + static_cast<std::ptrdiff_t>(k));
++    ++g_instances_gen;
++}
++
+ bool loaded_at(const ModuleInfo &m, std::uint32_t base) {
+     if (m.fixed_base) {
+         if (base != m.fixed_base) return false;
+@@ -80,7 +104,15 @@
+ Instance *add_instance(std::uint32_t base, const ModuleInfo *m, int rank, const SoftIndex *soft = nullptr) {
+     auto at = g_instances.begin();
+     while (at != g_instances.end() && at->rank >= rank) ++at;
+-    return &*g_instances.insert(at, Instance{base, m, rank, soft && !soft->groups.empty() ? soft : nullptr});
++    Instance i{base, m, rank, soft && !soft->groups.empty() ? soft : nullptr};
++    i.lo = m->count ? ~0u : 0u;
++    for (std::uint32_t k = 0; k < m->count; ++k) {
++        i.lo = std::min(i.lo, m->units[k].base);
++        i.hi = std::max(i.hi, m->units[k].base + m->units[k].size);
++    }
++    ++g_instanced[m];
++    ++g_instances_gen;
++    return &*g_instances.insert(at, i);
+ }
+ 
+ const UnitInfo *module_unit(const ModuleInfo &m, std::uint32_t offset) {
+@@ -110,15 +142,28 @@
+ const Instance *instance_for(std::uint32_t pc, bool needs_entry = false) {
+     const UnitInfo *unit = nullptr;
+     bool serving = false;  // a module in place covers pc, but has no code for it
++    Found &found = g_found[(pc >> 2) & (g_found.size() - 1)];
++    if (needs_entry && found.pc == pc && found.gen == g_instances_gen) {
++        const Instance &i = g_instances[found.index];
++        if (in_place(i) && module_entry(i, pc, unit)) return &i;
++    }
+     for (std::size_t k = 0; k < g_instances.size(); ++k) {
+         const Instance &i = g_instances[k];
+         if (pc - i.base >= i.module->size) continue;
+         if (!in_place(i)) {
+-            g_instances.erase(g_instances.begin() + static_cast<std::ptrdiff_t>(k));
++            erase_instance(k);
+             --k;
+             continue;
+         }
+-        if (!needs_entry || module_entry(i, pc, unit)) return &i;
++        if (needs_entry && pc - i.base - i.lo >= i.hi - i.lo) {
++            serving = true;
++            continue;
++        }
++        if (!needs_entry) return &i;
++        if (module_entry(i, pc, unit)) {
++            found = Found{pc, g_instances_gen, k};
++            return &i;
++        }
+         serving = true;
+     }
+     if (g_modules.empty() || pc >= kRamSize) return nullptr;
+@@ -129,10 +174,13 @@
+         for (std::size_t k = 0; k < g_modules.size(); ++k) {
+             const ModuleInfo &m = g_modules[k];
+             if (g_ranks[k] != rank) continue;
+-            if (m.fixed_base && pc - m.fixed_base < m.size && loaded_at(m, m.fixed_base)) {
+-                if (std::any_of(g_instances.begin(), g_instances.end(), [&](const Instance &i) { return i.module == &m; })) continue;
++            if (m.fixed_base && pc - m.fixed_base < m.size && !g_instanced.count(&m) && loaded_at(m, m.fixed_base)) {
+                 const Instance *added = add_instance(m.fixed_base, &m, rank, &g_soft[k]);
+-                if (!needs_entry || module_entry(*added, pc, unit)) return added;
++                if (!needs_entry) return added;
++                if (module_entry(*added, pc, unit)) {
++                    found = Found{pc, g_instances_gen, static_cast<std::size_t>(added - g_instances.data())};
++                    return added;
++                }
+                 serving = true;
+             }
+         }
+@@ -188,7 +236,7 @@
+     g_ranks.assign(count, 0);
+     g_soft.assign(count, SoftIndex{});
+     g_max_rank = 0;
+-    g_instances.clear();
++    clear_instances();
+     g_module_span = 0;
+     for (std::uint32_t k = 0; k < count; ++k) g_module_span = std::max(g_module_span, modules[k].size);
+ }
+@@ -208,7 +256,7 @@
+     // A module of a better rank than the ones in use must be looked at first: the instances made so far are made again when they are
+     // needed (they are only a cache of which modules are in place; a function that is running goes on in the code it started in).
+     if (rank > g_max_rank) g_max_rank = rank;
+-    if (rank > 0) g_instances.clear();
++    if (rank > 0) clear_instances();
+ }
+ 
+ bool window_module_in_place(std::uint32_t pc) { return instance_for(pc) != nullptr; }

@@ -12,20 +12,24 @@ common=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCL
         -DLLVM_INCLUDE_DOCS=OFF -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_LIBEDIT=OFF
         -DLLVM_ENABLE_TERMINFO=OFF -DCLANG_ENABLE_STATIC_ANALYZER=OFF -DCLANG_ENABLE_ARCMT=OFF -DLLVM_TARGETS_TO_BUILD=AArch64)
 
-# 1. The Mac side: tablegen tools for the cross build, and a clang for the precompiled headers.
+# 1. The Mac side: tablegen tools for the cross build. HOST_CLANG=1 also builds a clang for the precompiled headers; without it,
+#    make-headers.sh can use any clang of the same release (the device compiles with -fno-validate-pch, which skips the
+#    branch check; the AST format is the release's own).
 cmake -S $SRC/llvm -B $OUT/host "${common[@]}" -DLLVM_ENABLE_PROJECTS=clang -DCMAKE_INSTALL_PREFIX=$OUT/host-install
-nice -n 15 ninja -C $OUT/host -j $JOBS llvm-tblgen clang-tblgen clang
-mkdir -p $OUT/host-install/bin
-cp $OUT/host/bin/clang-[0-9]* $OUT/host-install/bin/clang
-ln -sf clang $OUT/host-install/bin/clang++
-cp -R $OUT/host/lib/clang $OUT/host-install/lib-clang   # resource headers (stdint.h, arm_neon.h ...) for the precompiled headers
+nice -n 15 ninja -C $OUT/host -j $JOBS llvm-tblgen llvm-min-tblgen clang-tblgen
+if [[ ${HOST_CLANG:-0} == 1 ]]; then
+    nice -n 15 ninja -C $OUT/host -j $JOBS clang
+fi
 
 # 2. iOS: libraries only, no programs (an app cannot start them anyway).
 cmake -S $SRC/llvm -B $OUT/ios "${common[@]}" -DLLVM_ENABLE_PROJECTS="clang;lld" -DCMAKE_INSTALL_PREFIX=$OUT/ios-install \
     -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=$SDK -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 \
     -DLLVM_HOST_TRIPLE=arm64-apple-ios17.0 -DLLVM_DEFAULT_TARGET_TRIPLE=arm64-apple-ios17.0 -DLLVM_TARGET_ARCH=AArch64 \
-    -DLLVM_TABLEGEN=$OUT/host/bin/llvm-tblgen -DCLANG_TABLEGEN=$OUT/host/bin/clang-tblgen \
+    -DLLVM_NATIVE_TOOL_DIR=$OUT/host/bin -DLLVM_TABLEGEN=$OUT/host/bin/llvm-tblgen -DCLANG_TABLEGEN=$OUT/host/bin/clang-tblgen \
     -DLLVM_BUILD_TOOLS=OFF -DLLVM_BUILD_UTILS=OFF -DCLANG_BUILD_TOOLS=OFF -DLLD_BUILD_TOOLS=OFF -DLLVM_ENABLE_PLUGINS=OFF \
+    -DCLANG_TOOL_LIBCLANG_BUILD=OFF -DCLANG_TOOL_CLANG_SHLIB_BUILD=OFF -DLLVM_BUILD_LLVM_DYLIB=OFF -DLLVM_TOOL_REMARKS_SHLIB_BUILD=OFF -DLLVM_TOOL_LTO_BUILD=OFF \
     -DLLVM_ENABLE_THREADS=ON -DLLVM_ENABLE_RTTI=OFF -DLLVM_ENABLE_EH=OFF
-nice -n 15 ninja -C $OUT/ios -j $JOBS install
-echo "iOS libraries: $OUT/ios-install (ONDEVICE_LLVM_DIR); Mac clang for the headers: $OUT/host-install/bin/clang++"
+# Only the static libraries and headers: "install" would also link host-style tools and dylibs (libRemarks fails for iOS).
+nice -n 15 ninja -C $OUT/ios -j $JOBS install-llvm-libraries install-llvm-headers install-clang-libraries install-clang-headers \
+    install-lld-libraries install-lld-headers
+echo "iOS libraries: $OUT/ios-install (ONDEVICE_LLVM_DIR)"

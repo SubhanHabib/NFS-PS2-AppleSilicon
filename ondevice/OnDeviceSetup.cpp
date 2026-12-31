@@ -19,7 +19,8 @@ extern "C" void ps2_ondevice_setup(const char *resources, const char *cache) {
     ondevice::Toolchain tc;
     tc.stubs = base + "/stubs";
     tc.empty = base + "/empty";
-    tc.pch = [base](const std::string &level) { return base + "/std" + level + ".pch"; };   // std-O0.pch, std-O1.pch ...
+    // std-O0.pch and std-O1.pch (make-headers.sh); -O1 serves every optimising level, whose predefined macros are the same.
+    tc.pch = [base](const std::string &level) { return base + (level == "-O0" ? "/std-O0.pch" : "/std-O1.pch"); };
     tc.sign = [](const std::string &dylib, std::string &log) {
         int (*sign)(const char *, char *, unsigned long);
         {

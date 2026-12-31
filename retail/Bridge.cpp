@@ -70,6 +70,15 @@ DECLARE_MODULE(prostreet)
 #ifdef NFS_MODULE_undercover
 DECLARE_MODULE(undercover)
 #endif
+#ifdef PS2_NO_GAME_CODE
+// No translated code in this build (docs/on-device.md): the discs it knows, for their video standard. Any other disc boots too,
+// its standard guessed from the boot file's name (revisionFor).
+static const NativeRevision revisions[] = {
+    {"SLUS_203.62",false,nullptr,nullptr,nullptr}, {"SLES_519.67",true,nullptr,nullptr,nullptr}, {"SLES_527.25",true,nullptr,nullptr,nullptr},
+    {"SLES_535.59",true,nullptr,nullptr,nullptr}, {"SLUS_214.94",false,nullptr,nullptr,nullptr}, {"SLES_550.05",true,nullptr,nullptr,nullptr},
+    {"SLES_553.53",true,nullptr,nullptr,nullptr},
+};
+#else
 static const NativeRevision revisions[] = {
     {NFS_BOOT_SERIAL, NFS_PAL, register_generated_code, register_generated_vu, ps2::iop::hp2_iop_dispatch},
 #ifdef NFS_MODULE_ug
@@ -91,9 +100,12 @@ static const NativeRevision revisions[] = {
     {"SLES_553.53",true,undercover_register_ee,undercover_register_vu,ps2::iop::undercover::hp2_iop_dispatch},
 #endif
 };
+#endif
 #ifdef PS2_ONDEVICE_COMPILE
 #include "OnDeviceSetup.hpp"
 #include "ps2/ee_live.hpp"
+#include "ps2/vu_live.hpp"
+#include <filesystem>
 #else  // on-device builds use the runtime's live translation (ee_live.cpp)
 namespace ps2::ee::live {
 bool translate_missing(uint32_t) { ++coverage.eeMisses; return false; }
@@ -448,6 +460,11 @@ int playSession(const uint8_t *elf,size_t size,const char *iso,const char *card,
                 uint64_t imageBytes,void *ctx,HP2Read read,const char *serial) {
     const NativeRevision *game=nullptr;
     for (const auto &entry:revisions) if (serial && std::strcmp(serial,entry.serial)==0) game=&entry;
+#ifdef PS2_NO_GAME_CODE
+    // A disc this build does not list: Europe's boot files (SLES, SCES) are PAL, the rest NTSC.
+    static NativeRevision other{};
+    if (!game && serial) { other={serial,std::strncmp(serial,"SLES",4)==0 || std::strncmp(serial,"SCES",4)==0,nullptr,nullptr,nullptr}; game=&other; }
+#endif
     if (!game) { snprintf(detail,capacity,"Missing native revision."); return 2; }
 #ifdef NFS_PCSX2GS
     pcsx2gs_set_serial(serial);  // PS2_GS=pcsx2: the GameIndex fixes for this game
@@ -455,15 +472,19 @@ int playSession(const uint8_t *elf,size_t size,const char *iso,const char *card,
     static const ps2::ModuleInfo empty{};
     ps2::register_modules(&empty,0);
     ps2::set_window_data(0,0,0,0);  // no pool from the last game of this process
+#ifndef PS2_NO_GAME_CODE
     ps2::vu::clear_programs();
     game->ee(); game->vu(); ps2::iop::selected_dispatch=game->iop;
+#endif
     auto &options=ps2::g_options;
     options={};
     options.pal=game->pal; options.rate_forced=true; options.disc_program=true;
     options.disc_path=iso; options.memcard_path=card; options.max_frames=limit;
+#if __has_include("intro.inc")
     if (std::strcmp(serial,"SLUS_203.62")==0) options.patches={
 #include "intro.inc"
     };
+#endif
     if (const SixtyHz *g=game->pal ? sixtyHzGame(serial) : nullptr) {
         // Maintainer test only: NFS_PS2_60HZ_PART=rate (60 fields, game mode left) or mode (game mode, 50 fields).
         const char *part=getenv("NFS_PS2_60HZ_PART");
@@ -540,8 +561,16 @@ int playSession(const uint8_t *elf,size_t size,const char *iso,const char *card,
     }
 #ifdef PS2_ONDEVICE_COMPILE
     // The game's code is translated from this disc while it runs (docs/on-device.md); once per run of the app (ee_live.cpp).
-    if (const std::string cache=ondevice::cache_for(serial ? serial : "game"); !cache.empty())
-        ps2::ee::live::start(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(elf),size),cache,"");
+    // Three folders: ee and vu hold the libraries (each live translator removes files of its own kind that it did not make, so
+    // they cannot share one), game the entry points and window images found while playing (read again by later translations).
+    if (const std::string cache=ondevice::cache_for(serial ? serial : "game"); !cache.empty()) {
+        std::error_code error;
+        for (const char *sub:{"/ee","/vu","/game"}) std::filesystem::create_directories(cache+sub,error);
+        ps2::ee::live::start(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(elf),size),cache+"/ee",cache+"/game");
+#ifdef PS2_NO_GAME_CODE
+        ps2::vu::live::start(cache+"/vu");  // vector programs: interpreted until their library is made in the background
+#endif
+    }
 #endif
     ps2::boot(entry,{std::string("cdrom0:\\")+serial+";1"});
     int result=ps2::run();

@@ -13,7 +13,9 @@ H=(algorithm array atomic bit cassert chrono cmath cstddef cstdint cstdio cstdli
 rm -rf $OUT/stubs $OUT/empty; mkdir -p $OUT/stubs $OUT/empty
 : > $OUT/prelude.hpp
 for h in $H; do echo "#include <$h>" >> $OUT/prelude.hpp; : > $OUT/stubs/$h; done
-for level in -O0 -O1 -O2; do
+# Two files: -O1 serves -O1 to -O3 as well (the same predefined macros; the level of the compile decides the code), so the
+# vector programs' -O3 and the main processor's -O0 quick build and -O1 rebuild need only these.
+for level in -O0 -O1; do
     # live_build.cpp compile_flags(level) and the additions of LiveLibrary.cpp, for the target of the device
     $CXX -target arm64-apple-ios17.0 -isysroot $SDK -std=c++20 $level -DNDEBUG -ffp-contract=off -w -fPIC -fvisibility=hidden \
         -fno-stack-protector -x c++-header $OUT/prelude.hpp -o $OUT/std$level.pch -Xclang -fno-pch-timestamp \

@@ -109,7 +109,7 @@ final class Player: ObservableObject {
             guard !retailRunning else { throw DiscError("The previous session is closing.") }
             #if PS2_ONDEVICE
             // The game's code is made on this device and has to be signed with the player's certificate, or iOS will not run it.
-            guard PSTouchSigningCertificate.canSign else {
+            guard PSTouchSigningCertificate.canSign || OnDevice.macSignTest else {
                 PSTouchSigningCertificate.present(from: nil) { _ in }
                 throw DiscError("This app makes the game's code on your device and signs it with your certificate. Add it under Signing certificate, then start the game again.")
             }
